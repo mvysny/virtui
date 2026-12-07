@@ -11,9 +11,11 @@ the decision of how much memory to move. Requires Ruby 3.3+; tested on Linux onl
 ## Setup
 
 - Install Ruby 3.3+. On Ubuntu 26.04, `sudo apt install ruby ruby-dev` gives you Ruby 3.3.
+  On Fedora, `sudo dnf install ruby ruby-devel gcc gcc-c++ make redhat-rpm-config`.
   On other distros or if you need a specific version, [install Ruby via Mise](https://mise.jdx.dev/lang/ruby.html) instead.
-- git clone this project. If you're on a system-wide (apt) Ruby, tell Bundler to install
-  gems into your home directory so `bundle install` doesn't need root:
+- git clone this project and run `bundle install` in it. Fedora's Ruby installs the gems into
+  `~/.local/share/gem` with no further setup. On Ubuntu's system-wide (apt) Ruby, first tell
+  Bundler to install gems into your home directory, so `bundle install` doesn't need root:
   ```
   bundle config set --global path ~/.gem
   bundle install
@@ -284,7 +286,7 @@ and you should prevent swapping unless absolutely necessary. The best way is to:
 
 # Developing
 
-If you're on a system-wide (apt) Ruby, first point Bundler at your home directory
+If you're on Ubuntu's system-wide (apt) Ruby, first point Bundler at your home directory
 so `bundle install` doesn't need root (see [Setup](#setup)):
 ```
 $ bundle config set --local path ~/.gem
