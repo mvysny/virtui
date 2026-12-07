@@ -5,8 +5,11 @@
 #              a free-page-reporting balloon (1 of 4 GiB),
 #              qemu-guest-agent, stress-ng, `memramp` (a repeatable memory load), a swap file;
 #              user dev / password dev plus your key.
+#   vt-fedora  Fedora 45 Cloud Base: btrfs root, SELinux enforcing, a discard=unmap disk,
+#              a free-page-reporting balloon (2 of 4 GiB), qemu-guest-agent, memramp;
+#              user dev / password dev plus your key.
 #   vt-bios    legacy BIOS, no OS, no agent; sits at "No bootable device".
-# The base image is downloaded once into the default pool and kept on `down`.
+# The base images are downloaded once into the default pool and kept on `down`.
 # Touches nothing outside the vt- prefix.
 set -euo pipefail
 export LIBVIRT_DEFAULT_URI=qemu:///system
@@ -17,10 +20,16 @@ BASE=vt-base-${RELEASE}.img
 IMG_URL=https://cloud-images.ubuntu.com/${RELEASE}/current
 IMG_FILE=${RELEASE}-server-cloudimg-amd64.img
 KEYRING=/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
+FEDORA=45
+FEDORA_COMPOSE=${FEDORA}-1.4
+FEDORA_BASE=vt-base-fedora${FEDORA}.qcow2
+FEDORA_URL=https://dl.fedoraproject.org/pub/fedora/linux/releases/${FEDORA}/Cloud/x86_64/images
+FEDORA_FILE=Fedora-Cloud-Base-Generic-${FEDORA_COMPOSE}.x86_64.qcow2
+FEDORA_SUMS=Fedora-Cloud-${FEDORA_COMPOSE}-x86_64-CHECKSUM
 SHARE=$HOME/vt-share
 
 defined() { virsh -q dominfo "$1" >/dev/null 2>&1; }
-lease()   { virsh -q domifaddr vt-ubuntu --source lease 2>/dev/null | awk '{print $4}' | cut -d/ -f1; }
+lease()   { virsh -q domifaddr "$1" --source lease 2>/dev/null | awk '{print $4}' | cut -d/ -f1; }
 
 # A fresh libvirt has no pool until virt-manager's first launch makes one.
 ensure_pool() {
@@ -46,10 +55,29 @@ fetch_base() {
   rm -rf "$tmp"
 }
 
+# No distro on this host packages Fedora's key (distribution-gpg-keys would, but is not
+# installed), so it comes over HTTPS from fedoraproject.org: the same trust as the image.
+fetch_fedora() {
+  virsh -q vol-info "$FEDORA_BASE" --pool "$POOL" >/dev/null 2>&1 && return
+  read -rp "Download ${FEDORA_URL}/${FEDORA_FILE} (~550 MB)? [y/N] " ok
+  [[ $ok == y ]] || exit 1
+  local tmp; tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/fedora.gpg" https://fedoraproject.org/fedora.gpg
+  gpg --dearmor < "$tmp/fedora.gpg" > "$tmp/fedora.kbx"
+  curl -fsSL -o "$tmp/$FEDORA_SUMS" "$FEDORA_URL/$FEDORA_SUMS"
+  gpgv --keyring "$tmp/fedora.kbx" "$tmp/$FEDORA_SUMS"
+  curl -fL   -o "$tmp/$FEDORA_FILE" "$FEDORA_URL/$FEDORA_FILE"
+  (cd "$tmp" && grep "^SHA256 ($FEDORA_FILE)" "$FEDORA_SUMS" | sha256sum -c -)
+  virsh -q vol-create-as "$POOL" "$FEDORA_BASE" 0 --format qcow2
+  virsh -q vol-upload "$FEDORA_BASE" "$tmp/$FEDORA_FILE" --pool "$POOL"
+  rm -rf "$tmp"
+}
+
+# @param $1 the guest's hostname, vt-ubuntu or vt-fedora
 user_data() {
   cat <<EOF
 #cloud-config
-hostname: vt-ubuntu
+hostname: $1
 users:
   - name: dev
     plain_text_passwd: dev
@@ -91,14 +119,16 @@ EOF
 # the first boot only, which shim's first-boot reset turns into a shutdown, so the guest comes up
 # seedless (design/research.md R_uefi_cloud_image_first_boot). cloud-init runs once per
 # instance-id, so a seed left in place is harmless.
+# @param $1 the guest's hostname
+# @param $2 the seed's volume name
 make_seed() {
   local dir; dir=$(mktemp -d)
-  user_data > "$dir/user-data"
-  printf 'instance-id: vt-ubuntu\nlocal-hostname: vt-ubuntu\n' > "$dir/meta-data"
+  user_data "$1" > "$dir/user-data"
+  printf 'instance-id: %s\nlocal-hostname: %s\n' "$1" "$1" > "$dir/meta-data"
   xorrisofs -quiet -output "$dir/seed.iso" -volid CIDATA -joliet -rock \
             "$dir/user-data" "$dir/meta-data"
-  virsh -q vol-create-as "$POOL" vt-seed.iso "$(stat -c %s "$dir/seed.iso")" --format raw
-  virsh -q vol-upload vt-seed.iso "$dir/seed.iso" --pool "$POOL"
+  virsh -q vol-create-as "$POOL" "$2" "$(stat -c %s "$dir/seed.iso")" --format raw
+  virsh -q vol-upload "$2" "$dir/seed.iso" --pool "$POOL"
   rm -rf "$dir"
 }
 
@@ -108,7 +138,7 @@ up_ubuntu() {
   virsh -q vol-create-as "$POOL" vt-ubuntu.qcow2 12G --format qcow2 \
         --backing-vol "$BASE" --backing-vol-format qcow2
   virsh -q vol-create-as "$POOL" vt-shared.raw 1G --format raw
-  make_seed
+  make_seed vt-ubuntu vt-seed.iso
   # ubuntu24.04: the distro's osinfo-db has no 26.04 (design/research.md R_osinfo_db).
   virt-install --name vt-ubuntu --osinfo ubuntu24.04 \
     --memory memory=4096,currentMemory=1024 --vcpus 2 \
@@ -125,6 +155,22 @@ up_ubuntu() {
     --graphics spice --import --noautoconsole
 }
 
+# fedora44: the newest the distro's osinfo-db has.
+up_fedora() {
+  defined vt-fedora && return
+  virsh -q vol-create-as "$POOL" vt-fedora.qcow2 12G --format qcow2 \
+        --backing-vol "$FEDORA_BASE" --backing-vol-format qcow2
+  make_seed vt-fedora vt-fedora-seed.iso
+  virt-install --name vt-fedora --osinfo fedora44 \
+    --memory memory=4096,currentMemory=2048 --vcpus 2 \
+    --disk vol=$POOL/vt-fedora.qcow2,bus=virtio,discard=unmap \
+    --disk vol=$POOL/vt-fedora-seed.iso,device=cdrom,bus=sata \
+    --memballoon virtio,freePageReporting=on \
+    --channel unix,target.type=virtio,target.name=org.qemu.guest_agent.0 \
+    --network network=default,model=virtio \
+    --graphics spice --import --noautoconsole
+}
+
 up_bios() {
   defined vt-bios && return
   virsh -q vol-create-as "$POOL" vt-bios.qcow2 64M --format qcow2
@@ -135,20 +181,23 @@ up_bios() {
 }
 
 down() {
-  for d in vt-ubuntu vt-bios; do
+  for d in vt-ubuntu vt-fedora vt-bios; do
     defined "$d" || continue
     virsh -q destroy "$d" 2>/dev/null || true
     virsh -q undefine "$d" --nvram --tpm --remove-all-storage
   done
-  for v in vt-shared.raw vt-seed.iso; do
+  for v in vt-shared.raw vt-seed.iso vt-fedora-seed.iso; do
     virsh -q vol-delete "$v" --pool "$POOL" 2>/dev/null || true
   done
 }
 
 case ${1:-} in
-  up)   virsh -q net-start default 2>/dev/null || true; ensure_pool; fetch_base; up_ubuntu; up_bios
-        for _ in {1..60}; do [[ -n $(lease) ]] && break; sleep 2; done
-        echo "vt-ubuntu: ssh dev@$(lease)  (cloud-init needs another minute or two on first boot)" ;;
+  up)   virsh -q net-start default 2>/dev/null || true; ensure_pool; fetch_base; fetch_fedora
+        up_ubuntu; up_fedora; up_bios
+        for d in vt-ubuntu vt-fedora; do
+          for _ in {1..60}; do [[ -n $(lease $d) ]] && break; sleep 2; done
+          echo "$d: ssh dev@$(lease $d)  (cloud-init needs another minute or two on first boot)"
+        done ;;
   down) down ;;
   *)    echo "usage: $0 up|down" >&2; exit 2 ;;
 esac

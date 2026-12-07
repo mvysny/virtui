@@ -103,6 +103,25 @@ module Helpers
     files = vt_ubuntu_luks_guest_files
     Virt::GuestStorage.parse(File.read('spec/virt/guestinfo_vt-ubuntu-luks.txt')) { files.fetch(_1) }
   end
+
+  # vt-fedora's guest files as its agent read them 2026-12-07, fresh from Fedora 45 Cloud:
+  # `/`, `/boot`, `/home` and `/var` are btrfs subvolumes of vda3 mounted `discard=async`, the
+  # ESP is vfat; pair with `spec/virt/guestinfo_vt-fedora.txt`. Its SELinux keeps the agent
+  # out of `/etc/systemd`, so a spec refuses `Virt::Health::TRIM_TIMER` rather than list it.
+  # @return [Hash{String => String}] guest path to contents
+  def self.vt_fedora_guest_files
+    { '/proc/partitions' => File.read('spec/virt/guest_proc_partitions_fedora.txt'),
+      '/proc/self/mounts' => File.read('spec/virt/guest_mounts_fedora.txt'),
+      '/sys/class/block/vda1/start' => "2048\n",
+      '/sys/class/block/vda2/start' => "6144\n",
+      '/sys/class/block/vda3/start' => "210944\n" }
+  end
+
+  # @return [Virt::GuestStorage] vt-fedora's recorded disk layout
+  def self.vt_fedora_storage
+    files = vt_fedora_guest_files
+    Virt::GuestStorage.parse(File.read('spec/virt/guestinfo_vt-fedora.txt')) { files.fetch(_1) }
+  end
 end
 
 # Mounts `component` at `rect` under a {Tuile::Component::Layout::Absolute} holder, the

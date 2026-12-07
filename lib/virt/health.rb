@@ -205,16 +205,40 @@ module Virt
         discarding = @live.disks.select { _1.discard == 'unmap' }.map(&:target)
         on_discarding = filesystems(@guest.disks.select { discarding.include?(_1.target) })
         return [] if on_discarding.empty?
-        return [Finding.new(:ok, 'trim', 'fstrim.timer enabled', nil)] if @file_exist.call(TRIM_TIMER)
+
+        timer = trim_timer
+        return [Finding.new(:ok, 'trim', 'fstrim.timer enabled', nil)] if timer == true
 
         options = mount_options
-        undiscarded = on_discarding.map(&:mountpoint).reject { options.fetch(_1, []).include?('discard') }
+        undiscarded = on_discarding.map(&:mountpoint).reject { discard?(options.fetch(_1, [])) }
         return [Finding.new(:ok, 'trim', 'every filesystem is mounted with discard', nil)] if undiscarded.empty?
 
-        [Finding.new(:note, 'trim', "no periodic trim: fstrim.timer is off, and #{undiscarded.join(', ')} " \
-                                    'not mounted with discard',
-                     'systemctl enable --now fstrim.timer, in the guest')]
+        unmounted = "#{undiscarded.join(', ')} not mounted with discard"
+        if timer
+          [Finding.new(:skipped, 'trim', "cannot tell whether fstrim.timer is on (#{timer}), and #{unmounted}",
+                       'systemctl is-enabled fstrim.timer, in the guest')]
+        else
+          [Finding.new(:note, 'trim', "no periodic trim: fstrim.timer is off, and #{unmounted}",
+                       'systemctl enable --now fstrim.timer, in the guest')]
+        end
       end
+
+      # Fedora's agent may not open the link at all (design/research.md R_qemu_ga_selinux).
+      # That skips only the trim: the mount options may still settle it, and the other checks
+      # read files the agent may open.
+      # @return [Boolean, String] whether {TRIM_TIMER} is there, or the guest's reason it
+      #   could not tell, e.g. `Permission denied`
+      def trim_timer
+        @file_exist.call(TRIM_TIMER)
+      rescue GuestAgent::Unavailable => e
+        e.message.lines.first.split(': ').last.strip
+      end
+
+      # btrfs prints its async discard, its default, as `discard=async` (design/research.md
+      # R_discard_reclaim).
+      # @param options [Array<String>] one filesystem's mount options
+      # @return [Boolean] whether the filesystem discards as it frees
+      def discard?(options) = options.any? { _1 == 'discard' || _1.start_with?('discard=') }
 
       # @return [Array<Finding>]
       def free_tails

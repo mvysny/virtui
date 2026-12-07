@@ -148,6 +148,18 @@ describe Virt::GuestAgent do
       ))
       assert_raises(Virt::GuestAgent::Unavailable) { Virt::GuestAgent.new(runner: runner).exist?('vt-ubuntu', '/x') }
     end
+
+    # Fedora's qemu-ga may not open /etc/systemd at all, so the refusal says nothing either way.
+    it 'raises Unavailable for a path the guest refuses its agent' do
+      runner = ScriptedAgentRunner.new('guest-file-open' => RuntimeError.new(
+        "error: guest agent command failed: unable to execute QEMU agent command 'guest-file-open': failed to open " \
+        "file '/etc/systemd/system/timers.target.wants/fstrim.timer' (mode: 'r'): Permission denied"
+      ))
+      error = assert_raises(Virt::GuestAgent::Unavailable) do
+        Virt::GuestAgent.new(runner: runner).exist?('vt-fedora', '/etc/systemd/system/timers.target.wants/fstrim.timer')
+      end
+      assert_includes error.message, 'Permission denied'
+    end
   end
 
   # The class of the error, not the log level, is what a caller polling this hangs its

@@ -1,0 +1,41 @@
+fs.count            : 2
+fs.0.name           : vda3
+fs.0.mountpoint     : /
+fs.0.fstype         : btrfs
+fs.0.total-bytes    : 12300386304
+fs.0.used-bytes     : 1887596544
+fs.0.disk.count     : 1
+fs.0.disk.0.alias   : vda
+fs.0.disk.0.device  : /dev/vda3
+fs.1.name           : vda2
+fs.1.mountpoint     : /boot/efi
+fs.1.fstype         : vfat
+fs.1.total-bytes    : 104607744
+fs.1.used-bytes     : 22591488
+fs.1.disk.count     : 1
+fs.1.disk.0.alias   : vda
+fs.1.disk.0.device  : /dev/vda2
+disk.count          : 6
+disk.0.name         : /dev/vda1
+disk.0.partition    : yes
+disk.0.dependency.count: 1
+disk.0.dependency.0.name: /dev/vda
+disk.1.name         : /dev/vda3
+disk.1.partition    : yes
+disk.1.dependency.count: 1
+disk.1.dependency.0.name: /dev/vda
+disk.2.name         : /dev/vda2
+disk.2.partition    : yes
+disk.2.dependency.count: 1
+disk.2.dependency.0.name: /dev/vda
+disk.3.name         : /dev/vda
+disk.3.partition    : no
+disk.3.alias        : vda
+disk.3.guest_bus    : virtio
+disk.4.name         : /dev/zram0
+disk.4.partition    : no
+disk.5.name         : /dev/sr0
+disk.5.partition    : no
+disk.5.serial       : QEMU_DVD-ROM_QM00001
+disk.5.alias        : sda
+disk.5.guest_bus    : sata

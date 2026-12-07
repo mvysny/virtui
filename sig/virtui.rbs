@@ -2568,6 +2568,22 @@ module Virt
       # for Windows, which has neither file to read.
       def trim: () -> ::Array[Finding]
 
+      # Fedora's agent may not open the link at all (design/research.md R_qemu_ga_selinux).
+      # That skips only the trim: the mount options may still settle it, and the other checks
+      # read files the agent may open.
+      # 
+      # _@return_ — whether {TRIM_TIMER} is there, or the guest's reason it
+      # could not tell, e.g. `Permission denied`
+      def trim_timer: () -> (bool | String)
+
+      # btrfs prints its async discard, its default, as `discard=async` (design/research.md
+      # R_discard_reclaim).
+      # 
+      # _@param_ `options` — one filesystem's mount options
+      # 
+      # _@return_ — whether the filesystem discards as it frees
+      def discard?: (::Array[String] options) -> bool
+
       def free_tails: () -> ::Array[Finding]
 
       # _@param_ `disks`
@@ -3042,7 +3058,7 @@ module Virt
     def self.expected_failure?: (StandardError error) -> bool
 
     # Raised when this guest was never going to answer: no agent connected, the RPC blocked,
-    # the domain gone, the file absent ({EXPECTED_FAILURES}). A normal state of a healthy
+    # the domain gone, the file absent or refused ({EXPECTED_FAILURES}). A normal state of a healthy
     # host, so a caller may treat it as "no data" — unlike every other error out of this
     # class, each of which means the agent replied with something it does not document.
     class Unavailable < StandardError
@@ -4407,7 +4423,7 @@ module Virt
   #   sampler.forget('Ubuntu')     # it stopped running; its strikes must not greet the next boot
   # 
   # An enhancement, never a dependency: every failure answers `nil`, because a guest with no
-  # agent — or with `guest-file-*` among the agent's `BLOCK_RPCS`, as RHEL/Fedora ship it —
+  # agent — or with `guest-file-*` among the agent's `BLOCK_RPCS`, as RHEL ships it —
   # is a normal state, not an internal error. This is the one read path in the project that
   # swallows; the {GuestAgent} underneath raises loudly, and a caller wanting the failure
   # rather than a blank gauge asks it directly — deliberately not a decorator over it, see

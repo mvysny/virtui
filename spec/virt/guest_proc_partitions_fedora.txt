@@ -1,0 +1,8 @@
+major minor  #blocks  name
+
+ 253        0   12582912 vda
+ 253        1       2048 vda1
+ 253        2     102400 vda2
+ 253        3   12476416 vda3
+  11        0        370 sr0
+ 251        0    3994624 zram0

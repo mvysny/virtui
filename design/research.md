@@ -92,6 +92,17 @@ later one trims to its length.
 - `guest-file-open` follows a symlink; a missing path fails with `failed to open file '…'
   (mode: 'r'): No such file or directory`, exit 1. **[verified 2026-10-24, qemu-ga 10.2.1]**
 
+## R_qemu_ga_selinux — Fedora's SELinux-confined `qemu-guest-agent`: what it may open
+
+- Fedora 45 Cloud runs `qemu-ga` as `virt_qemu_ga_t`, enforcing, with
+  `virt_qemu_ga_read_nonsecurity_files` off. **[verified 2026-12-07, qemu-guest-agent 11.1.2,
+  selinux-policy 45.23]**
+- There `guest-file-open` of the enabled `/etc/systemd/system/timers.target.wants/fstrim.timer`
+  (`systemd_unit_file_t`) fails `… (mode: 'r'): Permission denied`, exit 1, and logs no AVC;
+  after `setenforce 0` the same call returns a handle. **[verified 2026-12-07]**
+- The same agent opens `/proc/self/mounts`, `/proc/partitions` and `/sys/class/block/*/start`,
+  and blocks no RPC: `/etc/sysconfig/qemu-ga` sets no `QEMU_GA_ARGS`. **[verified 2026-12-07]**
+
 ## R_osinfo_db — libosinfo metadata in a domain definition, and what osinfo-db ships
 
 - virt-manager and `virt-install --os-variant` write
@@ -468,6 +479,9 @@ Source: [Hyper-V Dynamic Memory](https://learn.microsoft.com/en-us/windows-serve
 - A virtio-blk, virtio-scsi or SATA disk advertises discard whatever the domain XML says
   (`discard_max_bytes` > 0), and the Ubuntu cloud image mounts `/` with `discard` and enables
   `fstrim.timer`. **[verified 2026-10-24, QEMU 10.2.1, Ubuntu 26.04]**
+- btrfs discards asynchronously by default: Fedora 45 Cloud's fstab asks only
+  `compress=zstd:1`, and `/proc/self/mounts` prints every subvolume `discard=async`.
+  **[verified 2026-12-07, kernel 7.2.11]**
 - On all three buses, `discard='unmap'` on the disk's `<driver>` is the one switch: with it a
   trim returns the space, without it the image keeps every byte while `fstrim` reports the
   same "973.1 MiB trimmed". **[verified 2026-10-24]**

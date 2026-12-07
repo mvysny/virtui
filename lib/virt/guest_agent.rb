@@ -65,9 +65,11 @@ module Virt
     # mid-boot or mid-shutdown, or one that never had `qemu-guest-agent`), the domain has no
     # agent channel at all, it went away
     # mid-command, the RPC is blocked or absent (`guest-file-*` is in `BLOCK_RPCS` as
-    # RHEL/Fedora ship the agent), the VM stopped between the `domstats` snapshot and this
-    # read, and the guest simply has no `/proc/meminfo` — a non-Linux guest whose definition
-    # never declared an OS, so {GuestOS} could not spare it this read (see {Cache#update}).
+    # RHEL ships the agent), the VM stopped between the `domstats` snapshot and this
+    # read, the guest simply has no `/proc/meminfo` — a non-Linux guest whose definition
+    # never declared an OS, so {GuestOS} could not spare it this read (see {Cache#update}) —
+    # and the guest refusing its agent the file, as Fedora's SELinux does `/etc/systemd`
+    # (design/research.md R_qemu_ga_selinux).
     #
     # Matching libvirt's error text is fragile on purpose-limited grounds: it picks the
     # error *class* only, never the write-off, so a miss costs one `warn` line from whoever
@@ -76,10 +78,10 @@ module Virt
     # @return [Array<String>]
     EXPECTED_FAILURES = ['guest agent is not responding', 'guest agent is not configured', 'guest agent disappeared',
                          'has not been found', 'domain is not running',
-                         MISSING_FILE].freeze
+                         MISSING_FILE, 'permission denied'].freeze
 
     # Raised when this guest was never going to answer: no agent connected, the RPC blocked,
-    # the domain gone, the file absent ({EXPECTED_FAILURES}). A normal state of a healthy
+    # the domain gone, the file absent or refused ({EXPECTED_FAILURES}). A normal state of a healthy
     # host, so a caller may treat it as "no data" — unlike every other error out of this
     # class, each of which means the agent replied with something it does not document.
     class Unavailable < StandardError; end
@@ -207,7 +209,8 @@ module Virt
     # @param domain [String] VM name
     # @param path [String] absolute path, as the *guest* sees it
     # @return [Boolean] `false` only when the guest says the file is not there
-    # @raise [Unavailable] if the guest was never going to answer
+    # @raise [Unavailable] if the guest was never going to answer, or may not open the path:
+    #   a `Permission denied` says nothing about whether it is there
     # @raise [RuntimeError] if the agent replies with something other than what it documents
     def exist?(domain, path)
       close_quietly(domain, agent_command(domain, 'guest-file-open', { path: path, mode: 'r' }))

@@ -6,11 +6,26 @@ describe Virt::Health do
   def config(name) = Virt::DomainConfig.from_xml(File.read("spec/virt/dumpxml_#{name}.xml"))
 
   # @param files [Hash{String => String}] the guest's files; a path missing here does not exist
+  # @param denied [Array<String>] paths the guest refuses its agent, failing as Fedora's do
   # @return [Virt::Health]
-  def assess(live, inactive, guest, files = {})
+  def assess(live, inactive, guest, files = {}, denied: [])
     missing = ->(path) { raise Virt::GuestAgent::Unavailable, "#{path}: No such file or directory" }
+    file_exist = lambda do |path|
+      raise Virt::GuestAgent::Unavailable, denial(path) if denied.include?(path)
+
+      files.key?(path)
+    end
     described_class.assess(live, inactive, guest, read_file: ->(path) { files.fetch(path, &missing) },
-                                                  file_exist: ->(path) { files.key?(path) })
+                                                  file_exist: file_exist)
+  end
+
+  # @param path [String]
+  # @return [String] a refused `guest-file-open` as {Run} reports it, recorded from vt-fedora
+  def denial(path)
+    "Command 'virsh -q qemu-agent-command vt-fedora {\"execute\":\"guest-file-open\",\"arguments\":" \
+      "{\"path\":\"#{path}\",\"mode\":\"r\"}} --timeout 2' failed with 1: error: guest agent command failed: " \
+      "unable to execute QEMU agent command 'guest-file-open': failed to open file '#{path}' (mode: 'r'): " \
+      "Permission denied\n"
   end
 
   def rows(health) = health.findings.map { [_1.severity, _1.subject] }
@@ -78,6 +93,31 @@ describe Virt::Health do
       vda = assess(live, live, storage, grown.merge(Virt::Health::TRIM_TIMER => '')).findings.last
       assert_equal [:note, 'vda', '2.0G unused after vda1', 'M → Grow root filesystem', :grow_root],
                    [vda.severity, vda.subject, vda.text, vda.fix, vda.remedy]
+    end
+  end
+
+  context 'vt-fedora, whose agent may not open the fstrim.timer link' do
+    let(:live) { config('vt-fedora') }
+
+    def assess_fedora(files = Helpers.vt_fedora_guest_files)
+      assess(live, live, Helpers.vt_fedora_storage, files, denied: [Virt::Health::TRIM_TIMER])
+    end
+
+    # The btrfs subvolumes' discard=async counts: only the ESP is named.
+    it 'skips only the trim, naming the filesystem no discard reaches' do
+      health = assess_fedora
+      assert_equal [[:ok, 'balloon'], [:ok, 'agent'], [:ok, 'vda'], [:skipped, 'trim']], rows(health)
+      trim = finding(health, 'trim')
+      assert_equal 'cannot tell whether fstrim.timer is on (Permission denied), and /boot/efi not mounted with discard',
+                   trim.text
+      assert_equal 'systemctl is-enabled fstrim.timer, in the guest', trim.fix
+    end
+
+    it 'passes the trim without the timer once every filesystem discards' do
+      files = Helpers.vt_fedora_guest_files
+      mounts = files['/proc/self/mounts'].sub('/boot/efi vfat rw,', '/boot/efi vfat rw,discard,')
+      trim = finding(assess_fedora(files.merge('/proc/self/mounts' => mounts)), 'trim')
+      assert_equal [:ok, 'every filesystem is mounted with discard'], [trim.severity, trim.text]
     end
   end
 

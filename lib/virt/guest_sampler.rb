@@ -12,7 +12,7 @@ module Virt
   #   sampler.forget('Ubuntu')     # it stopped running; its strikes must not greet the next boot
   #
   # An enhancement, never a dependency: every failure answers `nil`, because a guest with no
-  # agent — or with `guest-file-*` among the agent's `BLOCK_RPCS`, as RHEL/Fedora ship it —
+  # agent — or with `guest-file-*` among the agent's `BLOCK_RPCS`, as RHEL ships it —
   # is a normal state, not an internal error. This is the one read path in the project that
   # swallows; the {GuestAgent} underneath raises loudly, and a caller wanting the failure
   # rather than a blank gauge asks it directly — deliberately not a decorator over it, see
