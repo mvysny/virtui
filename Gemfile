@@ -13,16 +13,9 @@ gem 'rexml', '~> 3.4'
 gem 'tomlrb', '~> 3.0'
 gem 'tty-cursor', '~> 0.7.1'
 gem 'tty-logger'
-# Unreleased tuile: FakeEventQueue's queued submit and Testing.loop (tuile#65), which the
-# BackgroundTask specs need, PickerDialog's disabled options (tuile#71), which the power and
-# maintenance menus use, the `@_`-prefixed framework ivars (tuile#69), which let
-# DiskResizeDialog keep its own `@caption`, Dialog's `close_on_key:` (tuile#66), which
-# ProgressDialog's uncancelable dialog uses, Popup/Window becoming Dialog/Panel, which
-# every dialog here extends, and the wrapping Label with Layout::Auto (tuile#73), which lays out
-# HealthDialog, land after 0.17.0 and have no gem yet, so this rides master until
-# they do — a git source rather than `path: '../tuile'` so CI can resolve it too. To work against
-# the sibling checkout: `bundle config set --local local.tuile ../tuile`.
-gem 'tuile', git: 'https://github.com/mvysny/tuile.git', branch: 'master'
+# Pre-1.0, a minor release may break (0.18 turned Popup/Window into Dialog/Panel), so hopping
+# to the next one is a deliberate edit here.
+gem 'tuile', '~> 0.18.0'
 # Maps State to and from its JSON file (lib/state.rb) and config.toml onto Config (lib/config.rb).
 gem 'typemap', '~> 0.1.0'
 gem 'zeitwerk', '~> 2.7'
