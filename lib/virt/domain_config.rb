@@ -97,6 +97,12 @@ module Virt
     OTHER_DEVICES = %w[rng watchdog sound redirdev].freeze
 
     # `<cpu><topology>`.
+    # @!attribute [r] sockets
+    #   @return [Integer]
+    # @!attribute [r] cores
+    #   @return [Integer] per socket
+    # @!attribute [r] threads
+    #   @return [Integer] per core
     Topology = Data.define(:sockets, :cores, :threads)
 
     # `<memballoon>`.

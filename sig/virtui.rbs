@@ -723,7 +723,14 @@ module UI
   # Names are the tokens as the kernel spells them in `/proc/cpuinfo`, so that what
   # the summary line shows is greppable there; that is why it says
   # `tsc_deadline_timer` and not the shorter `tsc_deadline`, which is not a flag.
-  class CpuFlag
+  # 
+  # @!attribute [r] name
+  #   @return [String] the flag as `/proc/cpuinfo` spells it
+  # @!attribute [r] description
+  #   @return [String] what the flag buys a guest, in prose
+  # @!attribute [r] matcher
+  #   @return [Proc] `(Set<String>) -> Boolean`; prefer {#present_in?}
+  class CpuFlag < Data
     ALL: ::Array[CpuFlag]
 
     # _@param_ `name` — the flag as `/proc/cpuinfo` spells it, and as the CPU summary line shows it
@@ -745,6 +752,15 @@ module UI
     # _@return_ — never empty - a host with neither vmx nor svm matches
     # the `software` entry
     def self.present_in: (::Set[String] flags) -> ::Array[CpuFlag]
+
+    # _@return_ — the flag as `/proc/cpuinfo` spells it
+    attr_reader name: String
+
+    # _@return_ — what the flag buys a guest, in prose
+    attr_reader description: String
+
+    # _@return_ — `(Set<String>) -> Boolean`; prefer {#present_in?}
+    attr_reader matcher: Proc
   end
 
   # The log pane: `$log`'s console output, word-wrapped and auto-scrolled. A borderless
@@ -1891,7 +1907,7 @@ module Virt
     #     once its agent answers and kept until the VM stops — so it outlives the agent of a
     #     guest whose shutdown hangs. `nil` for a stopped or non-Linux VM, or one whose agent
     #     has not answered since it started
-    class VMCache
+    class VMCache < Data
       # Builds a cache entry by diffing the previous entry against the current snapshot
       # (for CPU usage, memory-data age and swap-out rate).
       # 
@@ -2408,7 +2424,7 @@ module Virt
   # 
   # @!attribute [r] findings
   #   @return [Array<Finding>] in the order the window lists them
-  class Health
+  class Health < Data
     TRIM_TIMER: String
 
     # Judges a VM from its definitions and, when running, its guest.
@@ -2585,7 +2601,7 @@ module Virt
   #   @return [Integer] bytes the image takes on the host; a sparse qcow2 takes far less
   # @!attribute [r] pool_available
   #   @return [Integer] bytes still free in the pool
-  class Volume
+  class Volume < Data
     # _@return_ — the image file
     attr_reader path: String
 
@@ -2612,7 +2628,7 @@ module Virt
   #   @return [Integer] physical cores per socket
   # @!attribute [r] threads_per_core
   #   @return [Integer] hardware threads (e.g. hyperthreads) per core
-  class CpuInfo
+  class CpuInfo < Data
     # _@return_ — total logical CPUs (`sockets * cores_per_socket * threads_per_core`)
     def cpus: () -> Integer
 
@@ -2651,7 +2667,7 @@ module Virt
   # @!attribute [r] osinfo_id
   #   @return [String, nil] what was declared, e.g. `http://microsoft.com/win/11`; `nil` if
   #     nothing was. Kept even when unrecognised, so a log line can name it
-  class GuestOS
+  class GuestOS < Data
     FAMILIES: ::Hash[Symbol, ::Array[String]]
     VENDORS: ::Hash[String, Symbol]
     OSINFO_KEY: Regexp
@@ -2717,7 +2733,7 @@ module Virt
   #     not the file's length, which a trimmed qcow2 overstates by its holes
   # @!attribute [r] path
   #   @return [String, nil] path to the image on the host
-  class DiskStat
+  class DiskStat < Data
     # _@return_ — human-readable summary
     def to_s: () -> String
 
@@ -2796,7 +2812,7 @@ module Virt
   #   @return [MemoryStat, nil] memory stats; `nil` if the VM is not running
   # @!attribute [r] disk_stat
   #   @return [Array<DiskStat>] disk stats, one per connected disk
-  class DomainData
+  class DomainData < Data
     # _@return_ — true if the VM is running
     def running?: () -> bool
 
@@ -2849,7 +2865,7 @@ module Virt
   # @!attribute [r] max_memory
   #   @return [Integer] maximum memory allocated to the VM, in bytes; {MemoryStat}'s `actual`
   #     can never exceed this
-  class DomainInfo
+  class DomainInfo < Data
     # _@return_ — human-readable summary, e.g. `"web: CPUs: 4, RAM: 8G"`
     def to_s: () -> String
 
@@ -3073,7 +3089,7 @@ module Virt
   # @!attribute [r] last_updated
   #   @return [Integer] epoch seconds when these values were fetched from the VM; stops
   #     advancing unless collection is armed (see {Virsh#set_mem_stats_period})
-  class MemoryStat
+  class MemoryStat < Data
     # _@return_ — the guest memory stats or nil if unavailable.
     def guest_mem: () -> ResourceUsage?
 
@@ -3744,7 +3760,7 @@ module Virt
     # @!attribute [r] memory_delta
     #   @return [Integer] percentage change applied: `0` for no change, positive for an
     #     increase, negative for a decrease
-    class Status
+    class Status < Data
       KINDS: ::Array[Symbol]
 
       # _@param_ `kind` — one of {KINDS}
@@ -4040,7 +4056,7 @@ module Virt
   # @!attribute [r] other_devices
   #   @return [Array<String>] the remaining devices worth naming, as element and model, e.g.
   #     `rng virtio`, `watchdog itco`, `sound ich9`, `redirdev spicevmc`; one entry per device
-  class DomainConfig
+  class DomainConfig < Data
     AGENT_CHANNEL: String
     OTHER_DEVICES: ::Array[String]
 
@@ -4201,15 +4217,20 @@ module Virt
     attr_reader other_devices: ::Array[String]
 
     # `<cpu><topology>`.
+    # @!attribute [r] sockets
+    #   @return [Integer]
+    # @!attribute [r] cores
+    #   @return [Integer] per socket
+    # @!attribute [r] threads
+    #   @return [Integer] per core
     class Topology < Data
-      # Returns the value of attribute sockets
-      attr_reader sockets: Object
+      attr_reader sockets: Integer
 
-      # Returns the value of attribute cores
-      attr_reader cores: Object
+      # _@return_ — per socket
+      attr_reader cores: Integer
 
-      # Returns the value of attribute threads
-      attr_reader threads: Object
+      # _@return_ — per core
+      attr_reader threads: Integer
     end
 
     # `<memballoon>`.
@@ -4504,7 +4525,7 @@ module Virt
   # 
   # @!attribute [r] disks
   #   @return [Array<Disk>] the guest's whole disks that map to a host target, in guestinfo's order
-  class GuestStorage
+  class GuestStorage < Data
     SECTOR: Integer
     MIN_FREE_TAIL: Integer
 
@@ -4589,7 +4610,7 @@ module Virt
     # @!attribute [r] filesystems
     #   @return [Array<Filesystem>] mounted on the disk but on none of {#partitions}: a
     #     filesystem on the whole disk, or a Windows volume
-    class Disk
+    class Disk < Data
       # _@return_ — bytes between the end of the last partition and the end of
       # the disk — what growing the last partition would add; `nil` with no partitions or
       # no geometry
@@ -4621,7 +4642,7 @@ module Virt
     #   @return [Integer, nil] bytes; rounded down to a KiB, as `/proc/partitions` counts
     # @!attribute [r] filesystems
     #   @return [Array<Filesystem>] mounted from it: one, or several on an LVM physical volume
-    class Partition
+    class Partition < Data
       # _@return_ — e.g. `vda1`
       def name: () -> String
 
@@ -4979,7 +5000,7 @@ module Virt
     #   @return [GuestStorage::Partition] the root partition, last on {#disk}
     # @!attribute [r] filesystem
     #   @return [GuestStorage::Filesystem] `/`
-    class Plan
+    class Plan < Data
       # _@return_ — the partition's number, from its kernel name (`vda1`, `nvme0n1p2`)
       def number: () -> Integer
 
@@ -5059,7 +5080,7 @@ end
 # 
 # @!attribute [r] ballooning
 #   @return [Config::Ballooning] the `[ballooning]` table
-class Config
+class Config < Data
   MAPPER: Typemap::Mapper
 
   # _@param_ `ballooning`
@@ -5109,7 +5130,7 @@ class Config
   #   @return [Integer] the floor no guest is shrunk below, in GiB: 8 is a healthy desktop
   #     guest. A VM configured with less than twice this floors at half its maximum instead
   #     ({Virt::BallooningVM#floor}).
-  class Ballooning
+  class Ballooning < Data
     extend Typemap::Constrain
 
     # _@param_ `raise_at_percent`
@@ -5217,9 +5238,31 @@ module System
   # 
   # Because the counters only ever grow, an instantaneous reading is meaningless on its
   # own; CPU usage is the *delta* between two snapshots — `busy_delta / total_delta` over
-  # the interval (see {System::CpuUsage}). `name` is the literal `"cpu"` label; every
-  # other field is an {Integer} tick count.
-  class CpuStat
+  # the interval (see {System::CpuUsage}).
+  # 
+  # @!attribute [r] name
+  #   @return [String] the literal `"cpu"` label
+  # @!attribute [r] user
+  #   @return [Integer] ticks in user mode
+  # @!attribute [r] nice
+  #   @return [Integer] ticks in user mode at lowered priority
+  # @!attribute [r] system
+  #   @return [Integer] ticks in kernel mode
+  # @!attribute [r] idle
+  #   @return [Integer] ticks idle
+  # @!attribute [r] iowait
+  #   @return [Integer] ticks idle while I/O was outstanding
+  # @!attribute [r] irq
+  #   @return [Integer] ticks servicing hardware interrupts
+  # @!attribute [r] softirq
+  #   @return [Integer] ticks servicing softirqs
+  # @!attribute [r] steal
+  #   @return [Integer] ticks this host, itself a guest, waited for its hypervisor
+  # @!attribute [r] guest
+  #   @return [Integer] ticks running guest vCPUs; already counted in {#user}
+  # @!attribute [r] guest_nice
+  #   @return [Integer] ticks running niced guest vCPUs; already counted in {#nice}
+  class CpuStat < Data
     # _@return_ — ticks spent idle (`idle + iowait`)
     def clocks_idle: () -> Integer
 
@@ -5238,6 +5281,39 @@ module System
 
     # _@return_ — all counters on one line, e.g. `"cpu: user=1000 nice=50 …"`
     def to_s: () -> String
+
+    # _@return_ — the literal `"cpu"` label
+    attr_reader name: String
+
+    # _@return_ — ticks in user mode
+    attr_reader user: Integer
+
+    # _@return_ — ticks in user mode at lowered priority
+    attr_reader nice: Integer
+
+    # _@return_ — ticks in kernel mode
+    attr_reader system: Integer
+
+    # _@return_ — ticks idle
+    attr_reader idle: Integer
+
+    # _@return_ — ticks idle while I/O was outstanding
+    attr_reader iowait: Integer
+
+    # _@return_ — ticks servicing hardware interrupts
+    attr_reader irq: Integer
+
+    # _@return_ — ticks servicing softirqs
+    attr_reader softirq: Integer
+
+    # _@return_ — ticks this host, itself a guest, waited for its hypervisor
+    attr_reader steal: Integer
+
+    # _@return_ — ticks running guest vCPUs; already counted in {#user}
+    attr_reader guest: Integer
+
+    # _@return_ — ticks running niced guest vCPUs; already counted in {#nice}
+    attr_reader guest_nice: Integer
   end
 
   # A {System::Info}-compatible test double that returns fixed, predictable host metrics
@@ -5278,7 +5354,7 @@ module System
   #     aggregate `cpu` line of `/proc/stat`, which already sums all cores).
   # @!attribute [r] last_cpu_stat
   #   @return [System::CpuStat] the most recent raw clock counters this sample used
-  class CpuUsage
+  class CpuUsage < Data
     # _@return_ — busy percentage of the *whole* CPU over the last sampling interval,
     # `0.0..100.0`. This is normalized across all cores, not per-core: an 8-core host
     # with every core saturated reads `100.0`, not `800.0` (it is derived from the
@@ -5300,7 +5376,7 @@ module System
   #   @return [Integer] bytes consumed by VM qcow2 files on this disk
   # @!attribute [r] qcow2_files
   #   @return [Array<String>] paths of the qcow2 files counted in `vm_usage`
-  class DiskUsage
+  class DiskUsage < Data
     # _@return_ — human-readable summary, e.g. `"40G/100G (40%) (12G VMs)"`
     def to_s: () -> String
 
@@ -5329,7 +5405,7 @@ module System
   #   @return [ResourceUsage] physical RAM usage
   # @!attribute [r] swap
   #   @return [ResourceUsage] swap usage
-  class MemoryStat
+  class MemoryStat < Data
     REQUIRED_KEYS: ::Array[String]
 
     # Parses the contents of a Linux `/proc/meminfo`.
@@ -5381,7 +5457,7 @@ end
 # @!attribute [r] deadline
 #   @return [Float] when the cooldown ends, in {.now} seconds; `-Float::INFINITY` for one
 #     that was over before it began
-class Cooldown
+class Cooldown < Data
   ELAPSED: Cooldown
 
   # Validates the value object on construction.
@@ -5507,7 +5583,7 @@ module Interpolator
   # 
   # @!attribute [r] value
   #   @return [Numeric] the constant value returned for any "now"
-  class Const
+  class Const < Data
     # _@return_ — the constant value returned for any "now"
     attr_reader value: Numeric
   end
@@ -5526,7 +5602,7 @@ module Interpolator
   #   @return [Time] start of the interpolation window
   # @!attribute [r] time_to
   #   @return [Time] end of the interpolation window; must not precede `time_from`
-  class Linear
+  class Linear < Data
     # Validates the value object on construction.
     # 
     # _@param_ `hash` — the members, by name
@@ -5584,7 +5660,7 @@ end
 #   @return [Integer] total capacity, in bytes
 # @!attribute [r] available
 #   @return [Integer] currently unused capacity, in bytes
-class ResourceUsage
+class ResourceUsage < Data
   ZERO: ResourceUsage
 
   # Builds a usage from `total` capacity and bytes already `used`.

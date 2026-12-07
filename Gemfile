@@ -21,6 +21,10 @@ gem 'typemap', '~> 0.1.0'
 gem 'zeitwerk', '~> 2.7'
 
 group :development do
+  # Held on 1.x for sord: it reads every bundled gem's rbi/, and prism 2's declares overloads
+  # (two `sig`s before one `def`), which parlour 9.1.2 refuses ("node after a sig must be a
+  # method definition"), failing `rake sig`. rbs, rubocop-ast and minitest all take 1.x.
+  gem 'prism', '~> 1.9'
   gem 'rake', '~> 13.4'
   gem 'redcarpet' # Markdown formatting for Yard
   gem 'rubocop', require: false

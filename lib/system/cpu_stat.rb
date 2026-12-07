@@ -12,8 +12,30 @@ module System
   #
   # Because the counters only ever grow, an instantaneous reading is meaningless on its
   # own; CPU usage is the *delta* between two snapshots — `busy_delta / total_delta` over
-  # the interval (see {System::CpuUsage}). `name` is the literal `"cpu"` label; every
-  # other field is an {Integer} tick count.
+  # the interval (see {System::CpuUsage}).
+  #
+  # @!attribute [r] name
+  #   @return [String] the literal `"cpu"` label
+  # @!attribute [r] user
+  #   @return [Integer] ticks in user mode
+  # @!attribute [r] nice
+  #   @return [Integer] ticks in user mode at lowered priority
+  # @!attribute [r] system
+  #   @return [Integer] ticks in kernel mode
+  # @!attribute [r] idle
+  #   @return [Integer] ticks idle
+  # @!attribute [r] iowait
+  #   @return [Integer] ticks idle while I/O was outstanding
+  # @!attribute [r] irq
+  #   @return [Integer] ticks servicing hardware interrupts
+  # @!attribute [r] softirq
+  #   @return [Integer] ticks servicing softirqs
+  # @!attribute [r] steal
+  #   @return [Integer] ticks this host, itself a guest, waited for its hypervisor
+  # @!attribute [r] guest
+  #   @return [Integer] ticks running guest vCPUs; already counted in {#user}
+  # @!attribute [r] guest_nice
+  #   @return [Integer] ticks running niced guest vCPUs; already counted in {#nice}
   class CpuStat < Data.define(:name, :user, :nice, :system, :idle, :iowait, :irq, :softirq, :steal, :guest, :guest_nice)
     # @return [Integer] ticks spent idle (`idle + iowait`)
     def clocks_idle

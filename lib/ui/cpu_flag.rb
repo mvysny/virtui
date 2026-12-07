@@ -12,6 +12,13 @@ module UI
   # Names are the tokens as the kernel spells them in `/proc/cpuinfo`, so that what
   # the summary line shows is greppable there; that is why it says
   # `tsc_deadline_timer` and not the shorter `tsc_deadline`, which is not a flag.
+  #
+  # @!attribute [r] name
+  #   @return [String] the flag as `/proc/cpuinfo` spells it
+  # @!attribute [r] description
+  #   @return [String] what the flag buys a guest, in prose
+  # @!attribute [r] matcher
+  #   @return [Proc] `(Set<String>) -> Boolean`; prefer {#present_in?}
   class CpuFlag < Data.define(:name, :description, :matcher)
     # @param name [String] the flag as `/proc/cpuinfo` spells it, and as the CPU
     #   summary line shows it
