@@ -78,12 +78,23 @@ describe Virt::Health::AddressChecks do
                    "see #{Virt::Health::SECURITY_URL}", checked.last.fix
     end
 
+    # Pinned by hand, with no reservation, the address is neither VM's more than the other's.
     it 'warns when another VM is pinned to the same address' do
-      twin = config('vt-fedora-clean-traffic').interfaces.map { _1.with(mac: '52:54:00:00:00:02', target: 'vnet1') }
-      net = network(interfaces: { 'vt-fedora' => fedora.interfaces, 'vt-twin' => twin }, ports: %w[vnet0 vnet1])
+      twin = fedora.interfaces.map { _1.with(mac: '52:54:00:00:00:02', target: 'vnet1') }
+      net = network(interfaces: { 'vt-fedora' => fedora.interfaces, 'vt-twin' => twin }, ports: %w[vnet0 vnet1],
+                    networks: [default.with(reservations: [])])
       interface = findings(fedora, net).first
-      assert_equal [:warning, '192.168.124.133 is pinned on vt-twin too: either VM can take it'],
-                   [interface.severity, interface.text]
+      assert_equal [:warning, '192.168.124.133 is pinned on vt-twin too: either VM can take it',
+                    "give one of them another address; see #{Virt::Health::SECURITY_URL}", nil],
+                   [interface.severity, interface.text, interface.fix, interface.remedy]
+    end
+
+    it 'offers to re-pin it once DHCP has moved it off its pinned address' do
+      moved = network(leases: { fedora_mac => '192.168.124.106' }, networks: [default.with(reservations: [])])
+      interface = findings(fedora, moved).first
+      assert_equal [:warning, 'pinned to 192.168.124.133, not its own 192.168.124.106: it has no network',
+                    "reserve 192.168.124.106 for it in default's DHCP, and pin it with clean-traffic", :clean_traffic],
+                   [interface.severity, interface.text, interface.fix, interface.remedy]
     end
 
     it 'errs first when the host sends its traffic to another MAC' do
@@ -93,6 +104,42 @@ describe Virt::Health::AddressChecks do
       assert_equal "the host sends this address's traffic to 02:00:00:c0:ff:ee, which no VM here has, " \
                    'not to this VM on default', error.text
       assert_empty(findings(fedora, network(neighbours: { '192.168.124.133' => fedora_mac })).select { _1.severity == :error })
+    end
+  end
+
+  # virt-clone gives the clone a new MAC and keeps the original's pin; DHCP, reserving the
+  # original's address by its MAC, leases the clone another (design/research.md R_clean_traffic).
+  context 'a clone of a pinned VM' do
+    let(:clone_mac) { '52:54:00:40:b2:c6' }
+    let(:clone) do
+      fedora.with(name: 'vt-clone', interfaces: fedora.interfaces.map { _1.with(mac: clone_mac, target: 'vnet1') })
+    end
+
+    def both(leases)
+      network(interfaces: { 'vt-fedora' => fedora.interfaces, 'vt-clone' => clone.interfaces },
+              ports: %w[vnet0 vnet1], leases: leases)
+    end
+
+    it 'offers to pin the clone to its own address' do
+      interface = findings(clone, both(clone_mac => '192.168.124.106')).first
+      assert_equal [:warning, clone_mac, :clean_traffic], [interface.severity, interface.subject, interface.remedy]
+      assert_equal "pinned to vt-fedora's address 192.168.124.133, not its own 192.168.124.106: it has no network, " \
+                   "and can take vt-fedora's", interface.text
+      assert_equal "reserve 192.168.124.106 for it in default's DHCP, and pin it with clean-traffic", interface.fix
+    end
+
+    it 'asks to start a stopped clone, which has no address of its own yet' do
+      interface = findings(clone.with(running: false), both({})).first
+      assert_equal ["pinned to vt-fedora's address 192.168.124.133: it can take it",
+                    'start the VM, so that virtui learns its address', nil],
+                   [interface.text, interface.fix, interface.remedy]
+    end
+
+    it 'sends the original to the clone, and names the clone on its bridge' do
+      checked = findings(fedora, both(fedora_mac => '192.168.124.133'))
+      assert_equal [[:warning, fedora_mac], [:warning, 'virbr0']], rows(checked)
+      assert_equal 'Health check vt-clone, and pin it to its own address', checked.first.fix
+      assert_equal "vt-clone can take this VM's address", checked.last.text
     end
   end
 

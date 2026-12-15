@@ -2194,10 +2194,10 @@ module Virt
     # _@param_ `running` — whether it runs, so has DHCP leases to read
     def host_network: (String domain_name, running: bool) -> HostNetwork
 
-    # Pins one interface of the VM to its address with {CleanTraffic}, the fix {Health} offers
-    # for a VM that can take another's: reserves the address in the network's DHCP, unless it
-    # is reserved already, then puts the filter on the interface. Takes effect at once, and from
-    # every later start.
+    # Pins one interface of the VM to its own address with {CleanTraffic}, the fix {Health}
+    # offers for a VM that can take another's: reserves the address in the network's DHCP,
+    # unless it is reserved already, then puts the filter on the interface, in place of a pin to
+    # another address such as a clone's. Takes effect at once, and from every later start.
     # 
     # The reservation comes first and stops the fix when it fails: a filter on an address
     # DHCP later moves the VM off would cut it off (design/decisions.md D_clean_traffic).
@@ -2645,10 +2645,10 @@ module Virt
     #   ! virbr0             vt-ubuntu, vt-bios (stopped), port tap0 can take this VM's address
     #   ! virbr0             any local user can put a port on it through qemu-bridge-helper
     # 
-    # One finding per iface, saying whether `clean-traffic` pins its address; one or two per
-    # bridge, saying who else could take it. A filter restrains only the VM it is on, so this
-    # VM's address is safe only when every other port of its bridge is pinned
-    # (design/decisions.md D_clean_traffic).
+    # One finding per iface, saying whether `clean-traffic` pins it to its own address; one or
+    # two per bridge, saying who else could take that address. A filter restrains only the VM it
+    # is on, so this VM's address is safe only when every other port of its bridge is pinned to
+    # an address of its own (design/decisions.md D_clean_traffic).
     class AddressChecks
       # _@param_ `live`
       # 
@@ -2669,6 +2669,19 @@ module Virt
       # 
       # _@return_ — the other VMs' interfaces on it
       def others: (NetworkConfig net) -> ::Hash[String, ::Array[DomainConfig::Interface]]
+
+      # _@param_ `mac`
+      # 
+      # _@return_ — the VM with an interface of that MAC
+      def vm_with: (String mac) -> String?
+
+      # _@param_ `iface`
+      # 
+      # _@param_ `net`
+      # 
+      # _@return_ — the addresses DHCP gives it: its lease, then its reservation;
+      # empty for a stopped VM with no reservation, or a guest that sets its own
+      def own_addresses: (DomainConfig::Interface iface, NetworkConfig net) -> ::Array[String]
 
       # _@param_ `iface`
       # 
@@ -2691,23 +2704,39 @@ module Virt
       # too, and that VM; libvirt accepts the same `IP` on two interfaces
       def shared_address: (DomainConfig::Interface iface, NetworkConfig net) -> [String, String]?
 
-      # A warning whose fix pins the interface to its address; virtui runs that fix only where
-      # it can know the address and reserve it (design/decisions.md D_clean_traffic).
+      # What is wrong with a pin to an address that is not the VM's own: one DHCP reserves for
+      # another MAC, as a clone keeps its original's (design/research.md R_clean_traffic), or
+      # not the one DHCP gives it.
+      # 
+      #   pinned to vt-fedora's address 192.168.124.133, not its own 192.168.124.106: it has no
+      #   network, and can take vt-fedora's
+      # 
+      # _@param_ `iface` — one {CleanTraffic::FILTER} pins to some address
+      # 
+      # _@param_ `net`
+      # 
+      # _@return_ — `nil` when it is pinned to its own address, or virtui cannot tell
+      def stray_pin: (DomainConfig::Interface iface, NetworkConfig net) -> String?
+
+      # A warning whose fix pins the interface to its own address, in place of any pin it has;
+      # virtui runs that fix only where it can know the address and reserve it
+      # (design/decisions.md D_clean_traffic).
       # 
       # _@param_ `iface`
       # 
       # _@param_ `net`
       # 
       # _@param_ `text`
-      def unpinned: (DomainConfig::Interface iface, NetworkConfig net, String text) -> Finding
+      def pin_warning: (DomainConfig::Interface iface, NetworkConfig net, String text) -> Finding
 
       # _@param_ `iface` — on a bridge or network libvirt does not own
       def bridged: (DomainConfig::Interface iface) -> Finding
 
       # _@param_ `net` — one with {NetworkConfig#own_bridge?}
       # 
-      # _@return_ — who else on its bridge could take this VM's address, and
-      # whether any local user could join them
+      # _@return_ — who else on its bridge could take this VM's address — a VM
+      # unpinned or pinned to that address, a port no VM has — and whether any local user
+      # could join them
       def bridge: (NetworkConfig net) -> ::Array[Finding]
 
       # _@param_ `exposed` — the VMs that can take the address

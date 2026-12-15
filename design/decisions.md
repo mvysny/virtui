@@ -747,9 +747,12 @@ owns the address, and every machine there can take it anyway.
 The fix reserves the address in the network's DHCP and stops if that fails, then pins it: a filter
 on an address DHCP later moves the VM off cuts it off, rarely and long after, while a reservation
 alone never hurts. The address comes from the lease or an existing reservation, never the agent:
-it must be what dnsmasq hands out. Why `update-device` with the `dumpxml --inactive` interface
-plus a `<filterref>`, not `virt-xml` (`D_health_check`): virt-xml 5.1 sets the filter's name but
-not its `IP` parameter, and `update-device` replaces that one device, so the VNC password stays.
+it must be what dnsmasq hands out. A VM already pinned, but not to that address or pinned to one
+DHCP reserves for another MAC, gets the same fix: a clone keeps its original's pin
+(`R_clean_traffic`), which cuts it off and lets it take the original's address. Why
+`update-device` with the `dumpxml --inactive` interface plus a `<filterref>`, not `virt-xml`
+(`D_health_check`): virt-xml 5.1 sets the filter's name but not its `IP` parameter, and
+`update-device` replaces that one device, so the VNC password stays.
 It takes effect at once, so the confirmation names what the guest loses: IPv6, bridges inside it,
 addresses set by hand. Why the MAC is the finding's subject: `update-device` matches by it, and a
 stopped VM's interface has no `vnetN`.

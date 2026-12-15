@@ -256,10 +256,10 @@ module Virt
       )
     end
 
-    # Pins one interface of the VM to its address with {CleanTraffic}, the fix {Health} offers
-    # for a VM that can take another's: reserves the address in the network's DHCP, unless it
-    # is reserved already, then puts the filter on the interface. Takes effect at once, and from
-    # every later start.
+    # Pins one interface of the VM to its own address with {CleanTraffic}, the fix {Health}
+    # offers for a VM that can take another's: reserves the address in the network's DHCP,
+    # unless it is reserved already, then puts the filter on the interface, in place of a pin to
+    # another address such as a clone's. Takes effect at once, and from every later start.
     #
     # The reservation comes first and stops the fix when it fails: a filter on an address
     # DHCP later moves the VM off would cut it off (design/decisions.md D_clean_traffic).

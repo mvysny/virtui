@@ -297,8 +297,8 @@ libvirt's `clean-traffic` filter stops it, but only on an interface that has the
 
 `M` → Health check judges each interface and each bridge:
 
-- `!` on the interface: no address filter, a filter without an `IP`, or an `IP` another VM is
-  pinned to too
+- `!` on the interface: no address filter, a filter without an `IP`, an `IP` that is not the
+  VM's own (a clone's), or an `IP` another VM is pinned to too
 - `!` on the bridge: the VMs, running or not, and the ports that can still take this VM's address
 - `✗` on the address: the host already sends its traffic to another MAC. Find out what you have
   been talking to.
@@ -318,6 +318,11 @@ What the VM gives up: the filter lets through IPv4 and ARP only, and only from t
 VM loses IPv6; containers or VMs bridged inside it, with MACs of their own, lose their network;
 an address set inside the guest by hand is dropped. The filter's definitions come in
 `libvirt-daemon-config-nwfilter`.
+
+A clone of a pinned VM, made with `virt-clone` or virt-manager's Clone, gets a new MAC but keeps
+the filter, pinned to the original's address. DHCP gives the clone another address, which its
+filter drops: the clone has no network, yet can take the original's address. Health check the
+clone: its Fix pins it to its own address.
 
 ## Other users' VMs on virbr0
 

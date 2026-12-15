@@ -526,9 +526,14 @@ Source: [Hyper-V Dynamic Memory](https://learn.microsoft.com/en-us/windows-serve
   another VM's included, and `nwfilter-binding-dumpxml` never shows a learned one; libvirt
   accepts the same `IP` on two interfaces. **[verified before 2026-12-15, libvirt 12.0.0,
   mvysny/virtui#8]**
-- `update-device --live --config` with the interface from `dumpxml --inactive` plus a
-  `<filterref>` puts the filter on a running VM at once and into its definition; the guest keeps
-  IPv4. **[verified 2026-12-15, libvirt 12.6.0]**
+- `update-device --live --config` with the interface 
+from `dumpxml --inactive` plus a
+  `<filterref>` puts the filter on a running VM at once and into its definition, or swaps the
+  `IP` of the one it has; the guest keeps IPv4. **[verified 2026-12-15, libvirt 12.6.0]**
+- `virt-clone` gives each interface a new MAC and keeps its `<filterref>`, `IP` included. DHCP
+  reserves that address for the original's MAC, so leases the clone another, from which the
+  filter drops all it sends: the host's neighbour entry for it stays `INCOMPLETE`.
+  **[verified 2026-12-15, virt-clone 5.1.0, libvirt 12.6.0]**
 - `net-update … add ip-dhcp-host --live --config` takes an address inside the DHCP range, and
   the guest renews to it; it refuses an entry sharing the MAC or the address with one there, an
   identical one included. **[verified 2026-12-15, libvirt 12.6.0]**
