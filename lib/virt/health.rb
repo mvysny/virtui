@@ -26,10 +26,11 @@ module Virt
     # One judgement on one thing.
     # @!attribute [r] severity
     #   @return [Symbol] `:ok`, `:note` (worth knowing, nothing broken), `:warning` (costs
-    #     disk or memory until fixed), or `:skipped` (could not be checked)
+    #     disk or memory, or leaves a hole, until fixed), `:error` (going wrong right now), or
+    #     `:skipped` (could not be checked)
     # @!attribute [r] subject
     #   @return [String] what it is about: `balloon`, `agent`, a disk's target, a mountpoint,
-    #     `trim`, `guest`
+    #     `trim`, `guest`, an interface's MAC, a bridge, an address
     # @!attribute [r] text
     #   @return [String] the finding, e.g. `the host drops this disk's discards`
     # @!attribute [r] fix
@@ -37,8 +38,9 @@ module Virt
     # @!attribute [r] remedy
     #   @return [Symbol, nil] the fix as one virtui can run, for {UI::HealthDialog}'s button:
     #     `:grow_root` (Maintenance → Grow root filesystem), `:free_page_reporting`
-    #     ({Virsh#enable_free_page_reporting}) or `:discard` ({Virsh#enable_discard} on the
-    #     disk {#subject} names); `nil` when the fix is the user's to make.
+    #     ({Virsh#enable_free_page_reporting}), `:discard` ({Virsh#enable_discard} on the
+    #     disk {#subject} names) or `:clean_traffic` ({Virsh#protect_address} on the interface
+    #     whose MAC {#subject} is); `nil` when the fix is the user's to make.
     #     A Symbol, not a block: see design/decisions.md D_health_check
     Finding = Data.define(:severity, :subject, :text, :fix, :remedy) do
       # @param severity [Symbol] see {#severity}
@@ -53,21 +55,27 @@ module Virt
     # @return [String]
     TRIM_TIMER = '/etc/systemd/system/timers.target.wants/fstrim.timer'
 
-    # Judges a VM from its definitions and, when running, its guest.
+    # The README's Security chapter, which the address findings send the user to.
+    # @return [String]
+    SECURITY_URL = 'https://github.com/mvysny/virtui#security'
+
+    # Judges a VM from its definitions, the network around it and, when running, its guest.
     #
     # @param live [DomainConfig] `dumpxml`; on a stopped VM, the persistent definition
     # @param inactive [DomainConfig] `dumpxml --inactive`: what the next power-on brings
     # @param guest [GuestStorage, String, nil] the guest's disks; a String says why the guest
     #   could not tell; `nil` when it was not asked — the VM is stopped, or has no connected
     #   agent, which `live` says
+    # @param network [HostNetwork] the networks, bridges and other VMs around it
     # @param read_file [#call] guest path → its contents, `String`; may raise
     #   {GuestAgent::Unavailable}
     # @param file_exist [#call] guest path → `Boolean`
     # @return [Health]
-    def self.assess(live, inactive, guest, read_file:, file_exist:)
+    def self.assess(live, inactive, guest, network:, read_file:, file_exist:)
       findings = [balloon(live, inactive), agent(live)] + live.disks.select { checked_disk?(_1) }.map do |disk|
         discard(live.name, disk, inactive.disks.find { _1.target == disk.target })
       end
+      findings += AddressChecks.new(live, network).findings
       findings += case guest
                   when GuestStorage then GuestChecks.new(live, guest, read_file, file_exist).findings
                   else [unasked(live, guest)]

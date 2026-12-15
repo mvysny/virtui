@@ -20,9 +20,9 @@ module UI
   #   │            M → Grow root filesystem                            ░
   #   └q/ESC to close──────────────────────────────────────────────────┘
   #
-  # `✓` ok, `·` a note, `!` a warning, `–` not checked. A snapshot of the moment it was asked
-  # for, so a Fix button closes it before its flow starts; picking Health check again shows the
-  # result.
+  # `✓` ok, `·` a note, `!` a warning, `✗` an error, `–` not checked. A snapshot of the moment it
+  # was asked for, so a Fix button closes it before its flow starts; picking Health check again
+  # shows the result.
   #
   # Tab moves between the buttons; PgUp/PgDn, the arrows and the wheel scroll.
   #
@@ -39,7 +39,8 @@ module UI
     # @return [Hash{Symbol => String}]
     FIXES = { grow_root: 'Fix: grow root filesystem…',
               free_page_reporting: 'Fix: turn on free page reporting…',
-              discard: 'Fix: pass discards to the image…' }.freeze
+              discard: 'Fix: pass discards to the image…',
+              clean_traffic: 'Fix: pin its address…' }.freeze
 
     # The remedies that run `virt-xml`; their buttons say so while it is missing.
     # @return [Array<Symbol>]
@@ -156,6 +157,29 @@ module UI
                         confirm: "Pass #{target}'s discards to its image for '#{vm}'?", confirm_button: 'Pass',
                         progress: "Setting discard=unmap on #{target} of '#{vm}'",
                         done: "#{target} of '#{vm}' passes discards to its image") { virt.enable_discard(vm, target) }
+      when :clean_traffic then pin_address(finding)
+      end
+    end
+
+    # Asks the user to confirm pinning an interface to its address, naming what the guest loses
+    # by it, then pins it behind a progress dialog.
+    # @param finding [Virt::Health::Finding] one whose subject is the interface's MAC
+    # @return [void]
+    def pin_address(finding)
+      virt = @virt
+      vm = @vm
+      mac = finding.subject
+      Component::ConfirmDialog.confirm(
+        "Pin #{mac} of '#{vm}' to its address?",
+        "This will #{finding.fix}. From then on '#{vm}' sends only IPv4 and ARP, and only from that address: " \
+        'it loses IPv6, containers or VMs bridged inside it with MACs of their own lose their network, and ' \
+        'an address set inside the guest is dropped. It takes effect at once.',
+        confirm: 'Pin'
+      ) do
+        BackgroundTask.new("Pinning #{mac} of '#{vm}'", cancelable: false) { virt.protect_address(vm, mac) }.run do
+          Component::ConfirmDialog.alert("#{mac} of '#{vm}' is pinned to its address",
+                                         'Already in effect. Pick Health check again to see it.')
+        end
       end
     end
 
@@ -197,6 +221,7 @@ module UI
       case severity
       when :ok then theme.ok('✓')
       when :warning then theme.warn('!')
+      when :error then theme.error('✗')
       when :note then '·'
       else theme.hint('–')
       end

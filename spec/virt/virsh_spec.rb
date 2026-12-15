@@ -182,14 +182,77 @@ describe Virt::Virsh do
     end
   end
 
+  # @param answers [Hash{String => String}] what each `virsh` subcommand prints, by subcommand;
+  #   `dumpxml` answers with the `--inactive` one when it is given
+  # @return [RecordingRunner] one that answers {RecordingRunner#sync} from `answers`
+  def scripted(answers)
+    runner = RecordingRunner.new
+    runner.define_singleton_method(:sync) do |*args|
+      record(:sync, args)
+      key = args.first == 'dumpxml' && args.include?('--inactive') ? 'dumpxml --inactive' : args.first
+      answers.fetch(key) { answers.fetch(args.first) }
+    end
+    runner
+  end
+
+  # The host around vt-ubuntu: one network reserving vt-fedora's address, one VM.
+  def host_answers(dumpxml)
+    { 'dumpxml' => dumpxml, 'list' => "vt-ubuntu\n", 'net-list' => "default\n",
+      'net-dumpxml' => File.read('spec/virt/net-dumpxml_default.xml'),
+      'nwfilter-list' => File.read('spec/virt/nwfilter-list.txt'),
+      'domifaddr' => " vnet8   52:54:00:cc:79:16   ipv4   192.168.124.32/24\n" }
+  end
+
   context 'health' do
     # vt-bios has no agent channel, so its guest is never asked.
-    it 'reads both definitions, and nothing from a guest without an agent' do
-      runner = RecordingRunner.new
-      runner.define_singleton_method(:sync) { |*args| record(:sync, args) && File.read('spec/virt/dumpxml_vt-bios.xml') }
+    it 'reads both definitions, the network around them, and nothing from a guest without an agent' do
+      runner = scripted(host_answers(File.read('spec/virt/dumpxml_vt-bios.xml')).merge('list' => "vt-bios\n"))
       health = Virt::Virsh.new(runner: runner).health('vt-bios')
-      assert_equal [[:sync, 'dumpxml', 'vt-bios'], [:sync, 'dumpxml', 'vt-bios', '--inactive']], runner.calls
+      assert_equal [[:sync, 'dumpxml', 'vt-bios'], [:sync, 'dumpxml', 'vt-bios', '--inactive'],
+                    [:sync, 'net-list', '--all', '--name'], [:sync, 'net-dumpxml', 'default'],
+                    [:sync, 'list', '--all', '--name'], [:sync, 'dumpxml', 'vt-bios'],
+                    [:sync, 'domifaddr', 'vt-bios', '--source', 'lease'], [:sync, 'nwfilter-list']], runner.calls
       assert_equal([:skipped, 'guest'], health.findings.last.then { [_1.severity, _1.subject] })
+    end
+  end
+
+  context 'protect_address' do
+    # @return [Array(RecordingRunner, Array<String>)] the runner, and each interface update-device got
+    def protecting(answers)
+      runner = scripted(answers.merge('dumpxml --inactive' => File.read('spec/virt/dumpxml_vt-ubuntu-inactive.xml'),
+                                      'net-update' => '', 'update-device' => ''))
+      updates = []
+      sync = runner.method(:sync)
+      runner.define_singleton_method(:sync) do |*args|
+        updates << File.read(args[2]) if args.first == 'update-device'
+        sync.call(*args)
+      end
+      [runner, updates]
+    end
+
+    it 'reserves the leased address, then pins the interface to it, live and from every start' do
+      runner, updates = protecting(host_answers(File.read('spec/virt/dumpxml_vt-ubuntu.xml')))
+      Virt::Virsh.new(runner: runner).protect_address('vt-ubuntu', '52:54:00:cc:79:16')
+      changes = runner.calls.select { %w[net-update update-device].include?(_1[1]) }
+      assert_equal [:sync, 'net-update', 'default', 'add', 'ip-dhcp-host',
+                    "<host mac='52:54:00:cc:79:16' ip='192.168.124.32'/>", '--live', '--config'], changes.first
+      assert_equal %w[update-device vt-ubuntu --config --live], changes.last.values_at(1, 2, 4, 5)
+      assert_includes updates.first, "<filterref filter='clean-traffic'><parameter name='IP' value='192.168.124.32'/>"
+    end
+
+    it 'skips a reservation already there' do
+      net = File.read('spec/virt/net-dumpxml_default.xml')
+                .sub('</dhcp>', "  <host mac='52:54:00:cc:79:16' ip='192.168.124.32'/>\n    </dhcp>")
+      runner, = protecting(host_answers(File.read('spec/virt/dumpxml_vt-ubuntu.xml')).merge('net-dumpxml' => net))
+      Virt::Virsh.new(runner: runner).protect_address('vt-ubuntu', '52:54:00:cc:79:16')
+      assert_equal(['update-device'], runner.calls.map { _1[1] }.select { %w[net-update update-device].include?(_1) })
+    end
+
+    it 'changes nothing when the address is not known' do
+      runner, = protecting(host_answers(File.read('spec/virt/dumpxml_vt-ubuntu.xml')).merge('domifaddr' => ''))
+      err = assert_raises(RuntimeError) { Virt::Virsh.new(runner: runner).protect_address('vt-ubuntu', '52:54:00:cc:79:16') }
+      assert_includes err.message, 'no address known'
+      refute(runner.calls.any? { %w[net-update update-device].include?(_1[1]) })
     end
   end
 

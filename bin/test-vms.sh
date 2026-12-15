@@ -19,7 +19,10 @@ RELEASE=resolute
 BASE=vt-base-${RELEASE}.img
 IMG_URL=https://cloud-images.ubuntu.com/${RELEASE}/current
 IMG_FILE=${RELEASE}-server-cloudimg-amd64.img
-KEYRING=/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
+# Debian's ubuntu-keyring 2023.11.28.1-0.2 has it, as Ubuntu installs it in
+# /usr/share/keyrings; bundled, since Fedora packages no copy. Signing key D2EB4462…7DB87C81,
+# the same on keyserver.ubuntu.com.
+KEYRING=$(dirname "${BASH_SOURCE[0]}")/keys/ubuntu-cloudimage-keyring.gpg
 FEDORA=45
 FEDORA_COMPOSE=${FEDORA}-1.4
 FEDORA_BASE=vt-base-fedora${FEDORA}.qcow2
@@ -30,6 +33,9 @@ SHARE=$HOME/vt-share
 
 defined() { virsh -q dominfo "$1" >/dev/null 2>&1; }
 lease()   { virsh -q domifaddr "$1" --source lease 2>/dev/null | awk '{print $4}' | cut -d/ -f1; }
+# A distro's osinfo-db lags the releases (design/research.md R_osinfo_db), and by how much
+# depends on the host: the newest id it has for $1, e.g. fedora43.
+osinfo()  { osinfo-query os --fields short-id | grep -oE "^ *$1[0-9.]+ *\$" | tr -d ' ' | sort -V | tail -1; }
 
 # A fresh libvirt has no pool until virt-manager's first launch makes one.
 ensure_pool() {
@@ -139,8 +145,7 @@ up_ubuntu() {
         --backing-vol "$BASE" --backing-vol-format qcow2
   virsh -q vol-create-as "$POOL" vt-shared.raw 1G --format raw
   make_seed vt-ubuntu vt-seed.iso
-  # ubuntu24.04: the distro's osinfo-db has no 26.04 (design/research.md R_osinfo_db).
-  virt-install --name vt-ubuntu --osinfo ubuntu24.04 \
+  virt-install --name vt-ubuntu --osinfo "$(osinfo ubuntu)" \
     --memory memory=4096,currentMemory=1024 --vcpus 2 \
     --boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes \
     --tpm emulator,model=tpm-crb,backend.version=2.0 \
@@ -155,13 +160,12 @@ up_ubuntu() {
     --graphics spice --import --noautoconsole
 }
 
-# fedora44: the newest the distro's osinfo-db has.
 up_fedora() {
   defined vt-fedora && return
   virsh -q vol-create-as "$POOL" vt-fedora.qcow2 12G --format qcow2 \
         --backing-vol "$FEDORA_BASE" --backing-vol-format qcow2
   make_seed vt-fedora vt-fedora-seed.iso
-  virt-install --name vt-fedora --osinfo fedora44 \
+  virt-install --name vt-fedora --osinfo "$(osinfo fedora)" \
     --memory memory=4096,currentMemory=2048 --vcpus 2 \
     --disk vol=$POOL/vt-fedora.qcow2,bus=virtio,discard=unmap \
     --disk vol=$POOL/vt-fedora-seed.iso,device=cdrom,bus=sata \
@@ -180,9 +184,21 @@ up_bios() {
     --network network=default --graphics vnc --import --noautoconsole
 }
 
+# The health check's address fix leaves a DHCP reservation behind in `default`, by the VM's MAC.
+# @param $1 the domain
+unreserve() {
+  local mac host
+  for mac in $(virsh -q domiflist "$1" | awk '{print $5}'); do
+    virsh -q net-dumpxml default | grep -o "<host mac='$mac'[^>]*/>" | while read -r host; do
+      virsh -q net-update default delete ip-dhcp-host "$host" --live --config
+    done
+  done
+}
+
 down() {
   for d in vt-ubuntu vt-fedora vt-bios; do
     defined "$d" || continue
+    unreserve "$d"
     virsh -q destroy "$d" 2>/dev/null || true
     virsh -q undefine "$d" --nvram --tpm --remove-all-storage
   done

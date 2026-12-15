@@ -140,18 +140,32 @@ describe Virt::VMEmulator do
     assert_raises(Virt::GuestAgent::Unavailable) { e.guest_storage('BASE') }
   end
 
-  it 'health warns about win11 alone, and skips the guests that cannot answer' do
+  it 'health warns about win11, and the others about it, and skips the guests that cannot answer' do
     e = Virt::VMEmulator.demo
+    win11_mac = e.vm('win11').mac
     warnings = e.health('win11').findings.select { _1.severity == :warning }
-    assert_equal([['vda', "the host drops this disk's discards: space the guest frees stays taken"]],
+    assert_equal([['vda', "the host drops this disk's discards: space the guest frees stays taken"],
+                  [win11_mac, "no address filter: this VM can take any other VM's address on default"]],
                  warnings.map { [_1.subject, _1.text] })
+    assert_equal :clean_traffic, warnings.last.remedy
     ubuntu = e.health('Ubuntu').findings
-    assert_equal([%w[ok balloon], %w[ok agent], %w[ok vda], %w[ok trim], %w[note vda]],
+    assert_equal([%w[ok balloon], %w[ok agent], %w[ok vda], ['ok', e.vm('Ubuntu').mac], %w[warning virbr0],
+                  %w[ok trim], %w[note vda]],
                  ubuntu.map { [_1.severity.to_s, _1.subject] })
+    assert_equal "win11 can take this VM's address", ubuntu[4].text
     assert_equal 'M → Grow root filesystem', ubuntu.last.fix
     assert_equal 'not running: start the VM for the guest checks', e.health('Fedora').findings.last.text
     e.vm('BASE').start
     assert_equal 'cannot answer: no guest agent channel', e.health('BASE').findings.last.text
+  end
+
+  it 'protect_address pins the VM at once, and its neighbours stop warning about it' do
+    e = Virt::VMEmulator.demo
+    e.protect_address('win11', e.vm('win11').mac)
+    assert_equal([:ok, 'clean-traffic pins 192.168.122.23'],
+                 e.health('win11').findings.find { _1.subject == e.vm('win11').mac }.then { [_1.severity, _1.text] })
+    assert_equal :ok, e.health('Ubuntu').findings.find { _1.subject == 'virbr0' }.severity
+    assert_raises(RuntimeError) { e.protect_address('win11', '52:54:00:00:00:00') }
   end
 
   it 'autostart? says whether the VM starts with the host' do

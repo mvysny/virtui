@@ -100,6 +100,27 @@ module Tuile
       assert_equal 'unmap', virt.vm('win11').discard
     end
 
+    it 'marks an error' do
+      health = Virt::Health.new(findings: [finding.new(:error, '10.0.0.5', 'traffic goes elsewhere', nil)])
+      assert_equal '│ ✗ 10.0.0.5  traffic goes elsewhere     ░', painted(UI::HealthDialog.new(virt, 'win11', health), 42, 3)[1]
+    end
+
+    it "pins the finding's interface from its Fix button, once warned of what the guest loses" do
+      mac = virt.vm('win11').mac
+      health = Virt::Health.new(findings: [finding.new(:warning, mac, 'no address filter',
+                                                       "reserve 192.168.122.23 for it in default's DHCP, " \
+                                                       'and pin it with clean-traffic', :clean_traffic)])
+      UI::HealthDialog.new(virt, 'win11', health).open
+      Testing.click(Testing.get(Component::Button))
+      confirm = overlay_of(Component::ConfirmDialog)
+      assert_includes confirm.message, "This will reserve 192.168.122.23 for it in default's DHCP"
+      assert_includes confirm.message, 'it loses IPv6'
+      Screen.instance.key(Keys::ENTER) # the focused Pin button
+      done = wait_for('the result') { overlay_of(Component::ConfirmDialog) { _1 != confirm } }
+      assert_equal "#{mac} of 'win11' is pinned to its address", done.caption.to_s
+      assert virt.vm('win11').pinned
+    end
+
     it 'says to install virt-xml when it is missing, on the button and when pressed' do
       virt.define_singleton_method(:virt_xml_available?) { false }
       health = Virt::Health.new(findings: [finding.new(:note, 'balloon', 'no free page reporting', 'virt-xml …',

@@ -5,17 +5,25 @@ require_relative '../spec_helper'
 describe Virt::Health do
   def config(name) = Virt::DomainConfig.from_xml(File.read("spec/virt/dumpxml_#{name}.xml"))
 
+  # No libvirt network: the address checks have nothing to judge.
+  def no_network
+    Virt::HostNetwork.new(networks: [], interfaces: {}, ports: {}, neighbours: {}, leases: {}, clean_traffic: true,
+                          bridge_helper: nil)
+  end
+
   # @param files [Hash{String => String}] the guest's files; a path missing here does not exist
   # @param denied [Array<String>] paths the guest refuses its agent, failing as Fedora's do
+  # @param network [Virt::HostNetwork]
   # @return [Virt::Health]
-  def assess(live, inactive, guest, files = {}, denied: [])
+  def assess(live, inactive, guest, files = {}, denied: [], network: no_network)
     missing = ->(path) { raise Virt::GuestAgent::Unavailable, "#{path}: No such file or directory" }
     file_exist = lambda do |path|
       raise Virt::GuestAgent::Unavailable, denial(path) if denied.include?(path)
 
       files.key?(path)
     end
-    described_class.assess(live, inactive, guest, read_file: ->(path) { files.fetch(path, &missing) },
+    described_class.assess(live, inactive, guest, network: network,
+                                                  read_file: ->(path) { files.fetch(path, &missing) },
                                                   file_exist: file_exist)
   end
 

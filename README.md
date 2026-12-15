@@ -284,6 +284,77 @@ and you should prevent swapping unless absolutely necessary. The best way is to:
 1. Set swappiness to 1 on guest: `echo 'vm.swappiness=1' | sudo tee /etc/sysctl.d/99-swappiness.conf`
 2. Still have a swap file, to deal with sudden memory usage spikes.
 
+# Security
+
+## VMs on one network can take each other's addresses
+
+On a libvirt network such as `default`, a VM with root in its guest can add another VM's address
+to its own interface and announce it. The host then sends that address's traffic to it: your
+`ssh 192.168.122.5` reaches the wrong VM, and so does everything the host forwards there.
+libvirt's `clean-traffic` filter stops it, but only on an interface that has the filter with an
+`IP` parameter of its own, and only for the VM it is on. A VM's address is safe when every
+*other* port of its bridge is pinned.
+
+`M` → Health check judges each interface and each bridge:
+
+- `!` on the interface: no address filter, a filter without an `IP`, or an `IP` another VM is
+  pinned to too
+- `!` on the bridge: the VMs, running or not, and the ports that can still take this VM's address
+- `✗` on the address: the host already sends its traffic to another MAC. Find out what you have
+  been talking to.
+
+Its Fix button pins the interface, at once and with no restart: it reserves the VM's current
+address in the network's DHCP, so the VM keeps it, then adds the filter. By hand:
+
+```
+virsh -q net-update default add ip-dhcp-host "<host mac='52:54:00:85:92:44' ip='192.168.122.5'/>" --live --config
+virsh -q dumpxml --inactive VM --xpath '//devices/interface' > interface.xml
+# add, inside <interface>:
+#   <filterref filter='clean-traffic'><parameter name='IP' value='192.168.122.5'/></filterref>
+virsh -q update-device VM interface.xml --live --config
+```
+
+What the VM gives up: the filter lets through IPv4 and ARP only, and only from that address. The
+VM loses IPv6; containers or VMs bridged inside it, with MACs of their own, lose their network;
+an address set inside the guest by hand is dropped. The filter's definitions come in
+`libvirt-daemon-config-nwfilter`.
+
+## Other users' VMs on virbr0
+
+QEMU's `qemu-bridge-helper` lets a user who is not root attach a VM of their own libvirt session
+(`qemu:///session`) to any bridge `/etc/qemu/bridge.conf` allows. Fedora installs the helper
+setuid root and allows `virbr0`, the bridge of libvirt's `default` network. So any local account,
+another user's or a compromised service's, can put a port on the bridge your system VMs use, and
+no filter covers it: from there it can take their addresses, and answer their DHCP as their
+gateway. It needs neither the `libvirt` group nor a VM.
+
+Check your host:
+
+```
+cat /etc/qemu/bridge.conf
+ls -l /usr/libexec/qemu-bridge-helper /usr/lib/qemu/qemu-bridge-helper 2>/dev/null
+```
+
+An `allow` line for the bridge, or `allow all`, together with the helper's setuid `s`
+(`-rwsr-xr-x`), means any local user can join the bridge. Comment the line out:
+
+```
+sudo sed -i 's/^allow virbr0/#allow virbr0/' /etc/qemu/bridge.conf
+```
+
+Fedora marks the file `%config(noreplace)`, so updates keep your change. The cost: a session VM
+set up on `virbr0` no longer gets onto it, and has to use user-mode networking, the session
+default. The health check warns on each bridge the helper lets anyone join, and names the ports
+on a bridge that are no system VM's.
+
+## Bridged VMs
+
+A VM bridged to your LAN (an interface on a bridge such as `br0`, or a libvirt network in `bridge`
+mode) is a machine on that LAN like any other: every machine there can take its address, and no
+filter on this host reaches them. The health check only notes it. If the VM's address is fixed,
+by a reservation on your router or a static address, you can still pin it by hand as above, which
+stops this VM from taking others' addresses.
+
 # Developing
 
 If you're on Ubuntu's system-wide (apt) Ruby, first point Bundler at your home directory
