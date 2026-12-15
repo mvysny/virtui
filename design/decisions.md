@@ -717,7 +717,8 @@ mapper's 0 is blamed on the lowest layer: an LVM volume inherits it from the LUK
 
 `Finding#fix` is words for every finding: a command, or the `M` item to pick. A fix virtui runs
 itself also names a `remedy`, which the window shows as a Fix button: Grow root filesystem, free
-page reporting, and a disk's `discard=unmap`. Why a Symbol and not a block on `Finding`: the fixes are UI flows (a
+page reporting, a disk's `discard=unmap`, and pinning an interface to its address
+(`D_clean_traffic`). Why a Symbol and not a block on `Finding`: the fixes are UI flows (a
 confirmation, a progress dialog) that `lib/virt/` may not reach, a backend block would still
 need a `BackgroundTask` from the UI, and a Proc breaks the `Data`'s equality in specs.
 
@@ -731,6 +732,27 @@ touches only this VM's definition, and each VM sharing the disk has its own. Why
 after the fix: a definition edit shows only as a pending note until the power cycle, picking
 Health check again is one keypress, and a window left open would show the fixed finding as
 still wrong.
+
+## D_clean_traffic — Why does the health check judge both an interface's own filter and every other port of its bridge, and why does its fix reserve the address before pinning it?
+
+`clean-traffic` restrains the VM it is on, not the others (`R_clean_traffic`). An interface's
+filter answers whether this VM can take another's address; only the other ports of its bridge
+answer whether another can take its own. Hence one finding per interface, and per bridge one
+naming every VM, running or stopped, and every port no VM here has, plus a second when QEMU's
+bridge helper lets any local user add one (`R_qemu_bridge_helper`). A hole is a warning; an error
+is the evidence, the host's neighbour entry for the VM's address holding another MAC: the host's
+own connections already go elsewhere. A bridge to a LAN gets a note and no fix: the LAN's DHCP
+owns the address, and every machine there can take it anyway.
+
+The fix reserves the address in the network's DHCP and stops if that fails, then pins it: a filter
+on an address DHCP later moves the VM off cuts it off, rarely and long after, while a reservation
+alone never hurts. The address comes from the lease or an existing reservation, never the agent:
+it must be what dnsmasq hands out. Why `update-device` with the `dumpxml --inactive` interface
+plus a `<filterref>`, not `virt-xml` (`D_health_check`): virt-xml 5.1 sets the filter's name but
+not its `IP` parameter, and `update-device` replaces that one device, so the VNC password stays.
+It takes effect at once, so the confirmation names what the guest loses: IPv6, bridges inside it,
+addresses set by hand. Why the MAC is the finding's subject: `update-device` matches by it, and a
+stopped VM's interface has no `vnetN`.
 
 ## D_sysrq_power_off — Why is there a magic-SysRq power-off between `o` and `O`, and why is it disabled until the guest's mask is known?
 

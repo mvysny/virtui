@@ -165,7 +165,20 @@ module Virt
     #   @return [String, nil] e.g. `virtio`, `e1000e`
     # @!attribute [r] mac
     #   @return [String, nil]
-    Interface = Data.define(:type, :source, :model, :mac)
+    # @!attribute [r] network
+    #   @return [String, nil] the libvirt network of a `type='network'` interface
+    # @!attribute [r] bridge
+    #   @return [String, nil] the host bridge: a `type='bridge'` interface's own, or the one
+    #     libvirt put a running `type='network'` interface on
+    # @!attribute [r] target
+    #   @return [String, nil] the host's end of it, the bridge port, e.g. `vnet0`; only a running
+    #     domain has one
+    # @!attribute [r] filter
+    #   @return [String, nil] the nwfilter on it, e.g. `clean-traffic`
+    # @!attribute [r] filter_ips
+    #   @return [Array<String>] the filter's `IP` parameters: the addresses it lets the guest
+    #     send from; empty when the filter learns one (design/research.md R_clean_traffic)
+    Interface = Data.define(:type, :source, :model, :mac, :network, :bridge, :target, :filter, :filter_ips)
 
     # One `<graphics>`.
     # @!attribute [r] type
@@ -378,9 +391,14 @@ module Virt
         # what the definition says.
         source_text = source['network'] || source['bridge'] ||
                       (source['dev'] && [source['dev'], source['mode'] && "(#{source['mode']})"].compact.join(' '))
-        Interface.new(element.attributes['type'], source_text,
-                      element.elements['model']&.attributes&.[]('type'),
-                      element.elements['mac']&.attributes&.[]('address'))
+        filter = element.elements['filterref']
+        Interface.new(type: element.attributes['type'], source: source_text,
+                      model: element.elements['model']&.attributes&.[]('type'),
+                      mac: element.elements['mac']&.attributes&.[]('address'),
+                      network: source['network'], bridge: source['bridge'],
+                      target: element.elements['target']&.attributes&.[]('dev'),
+                      filter: filter&.attributes&.[]('filter'),
+                      filter_ips: filter ? filter.get_elements("parameter[@name='IP']").map { _1.attributes['value'] } : [])
       end
 
       # @param element [REXML::Element] `<graphics>`

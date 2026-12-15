@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'zlib'
+
 module Virt
   class VMEmulator
     # A single simulated VM. When started, its guest-app memory usage slowly ramps up to
@@ -43,6 +45,7 @@ module Virt
         @free_page_reporting = true
         @sysrq_mask = 176
         @autostart = false
+        @pinned = false
         @guest_os = VMEmulator::LINUX
         @startup_seconds = 10
         @shutdown_seconds = 5
@@ -108,6 +111,16 @@ module Virt
       # @return [String, nil] {#address} while running, as {Virsh#ip_address} would report it;
       #   `nil` when stopped
       def ip_address = running? ? address : nil
+
+      # @return [Boolean] whether `clean-traffic` pins its interface to {#address}; `false` by
+      #   default, for a VM whose health check offers to pin it
+      attr_accessor :pinned
+
+      # @return [String] its interface's MAC, from its name: QEMU's prefix, then three bytes
+      def mac = ['52:54:00', *[Zlib.crc32(name)].pack('N').bytes.last(3).map { _1.to_s(16).rjust(2, '0') }].join(':')
+
+      # @return [String, nil] its interface's host end while running, like libvirt's `vnetN`
+      def vnet = running? ? "vnet#{Zlib.crc32(name) % 1000}" : nil
 
       # @return [Integer, nil] size of the simulated guest's swap device (4 GiB by default);
       #   `nil` simulates a guest whose level cannot be read at all — no guest agent, or no
@@ -285,8 +298,11 @@ module Virt
                 <target dev='vda' bus='virtio'/>
               </disk>
               <interface type='network'>
-                <source network='default'/>
+                <mac address='#{mac}'/>
+                <source network='default'#{" bridge='virbr0'" if running?}/>
+                #{"<target dev='#{vnet}'/>" if running?}
                 <model type='virtio'/>
+                #{"<filterref filter='#{CleanTraffic::FILTER}'><parameter name='IP' value='#{address}'/></filterref>" if pinned && address}
               </interface>
               #{"<channel type='unix'><target type='virtio' name='#{DomainConfig::AGENT_CHANNEL}'#{" state='connected'" if running?}/></channel>" if declared}
               #{"<tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>" if os.windows?}

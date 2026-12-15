@@ -513,3 +513,40 @@ Source: [Hyper-V Dynamic Memory](https://learn.microsoft.com/en-us/windows-serve
 - A 64 MiB unsynced file survived S‑U‑O and `shutdown`, and was gone after `destroy`. None of
   the three replayed ext4's journal; `orphan cleanup on readonly fs` followed all three.
   **[verified 2026-10-24, ext4 `commit=30`]**
+
+## R_clean_traffic — libvirt's `clean-traffic` nwfilter: what it lets through, and whom it protects
+
+- It chains `no-mac-spoofing`, `no-ip-spoofing`, `no-arp-spoofing` and `no-other-l2-traffic`,
+  and accepts IPv4 and ARP: everything else, IPv6 included, is dropped. **[src,
+  libvirt-daemon-config-nwfilter 12.6.0, `virsh nwfilter-dumpxml clean-traffic`]**
+- It restrains the VM it is on, not the others: an unfiltered vt-ubuntu took pinned vt-fedora's
+  address with `ip addr add` and `arping -U`, and the host's neighbour entry moved to it; pinned
+  too, its claim left the entry alone. **[verified 2026-12-15, libvirt 12.6.0, Fedora 45]**
+- Without an `IP` parameter it learns the first address the VM sends from after it starts,
+  another VM's included, and `nwfilter-binding-dumpxml` never shows a learned one; libvirt
+  accepts the same `IP` on two interfaces. **[verified before 2026-12-15, libvirt 12.0.0,
+  mvysny/virtui#8]**
+- `update-device --live --config` with the interface from `dumpxml --inactive` plus a
+  `<filterref>` puts the filter on a running VM at once and into its definition; the guest keeps
+  IPv4. **[verified 2026-12-15, libvirt 12.6.0]**
+- `net-update … add ip-dhcp-host --live --config` takes an address inside the DHCP range, and
+  the guest renews to it; it refuses an entry sharing the MAC or the address with one there, an
+  identical one included. **[verified 2026-12-15, libvirt 12.6.0]**
+
+## R_qemu_bridge_helper — QEMU's `qemu-bridge-helper`, and who it lets onto a bridge
+
+- It creates a tap, adds it to the bridge, brings it up and passes the descriptor back over a
+  socket: whoever holds it writes raw frames onto the bridge, no VM needed. **[verified
+  2026-12-15, qemu-common 11.1.3, Fedora 45]**
+- Setuid, it drops to the caller's uid keeping only `CAP_NET_ADMIN`, then reads
+  `/etc/qemu/bridge.conf` as the caller: `allow` or `deny` a bridge or `all`, `deny` wins,
+  nothing by default; an `include` that fails is skipped; any other line, or no file, refuses
+  every bridge. **[src, qemu master `qemu-bridge-helper.c`, 2026-12-15]**
+- Fedora's qemu-common installs it setuid root, with `allow virbr0` in a `%config(noreplace)`
+  `bridge.conf`: as `nobody` it took a system VM's address within ~4 s; it also answered the VM's
+  DHCP and became its gateway and DNS. **[verified 2026-12-15, qemu-common 11.1.3-1.fc45,
+  SELinux enforcing]**
+- With the `allow` line commented out it refuses with `access denied by acl file`; system VMs
+  are unaffected, as libvirtd never uses it. **[verified 2026-12-15]**
+- Debian installs it without the setuid bit and calls a setuid one unsupported "until proper
+  security model is implemented upstream". **[docs, Debian bug 765936]**

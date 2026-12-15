@@ -206,9 +206,44 @@ module Virt
     def health(name)
       config = domain_config(name)
       guest = guest_storage(name) if Health.ask_guest?(config)
-      Health.assess(config, config, guest,
-                    read_file: ->(path) { raise GuestAgent::Unavailable, "#{path}: No such file or directory" },
-                    file_exist: ->(path) { path == Health::TRIM_TIMER })
+      Health.assess(config, config, guest, network: host_network(name),
+                                           read_file: ->(path) { raise GuestAgent::Unavailable, "#{path}: No such file or directory" },
+                                           file_exist: ->(path) { path == Health::TRIM_TIMER })
+    end
+
+    # Mirrors {Virsh#host_network}: every simulated VM on one NAT network `default`, a pinned
+    # VM's address reserved, and nothing else on its bridge.
+    #
+    # @param name [String] VM name
+    # @return [HostNetwork]
+    # @raise [RuntimeError] for an unknown VM
+    def host_network(name)
+      vm = @vms[name] || raise("failed to get domain '#{name}'")
+      running = @vms.values.select(&:running?)
+      HostNetwork.new(
+        networks: [NetworkConfig.new(name: 'default', forward: 'nat', bridge: 'virbr0', dhcp: true,
+                                     reservations: @vms.values.select { _1.pinned && _1.address }
+                                                       .map { NetworkConfig::Reservation.new(_1.mac, _1.address) })],
+        interfaces: @vms.keys.to_h { [_1, domain_config(_1).interfaces] },
+        ports: { 'virbr0' => running.map(&:vnet) },
+        neighbours: running.select(&:address).to_h { [_1.address, _1.mac] },
+        leases: vm.ip_address ? { vm.mac => vm.ip_address } : {},
+        clean_traffic: true, bridge_helper: nil
+      )
+    end
+
+    # Mirrors {Virsh#protect_address}, which a simulated VM takes at once.
+    #
+    # @param name [String] VM name
+    # @param mac [String] its interface's MAC
+    # @return [void]
+    # @raise [RuntimeError] for an unknown VM or MAC, or a VM without an address
+    def protect_address(name, mac)
+      vm = @vms[name] || raise("failed to get domain '#{name}'")
+      raise "#{name} has no interface #{mac}" unless mac == vm.mac
+      raise "#{name}: no address known for #{mac}" if vm.address.nil?
+
+      vm.pinned = true
     end
 
     # Mirrors {Virsh#enable_free_page_reporting}, which a simulated VM takes at once: it has
@@ -312,6 +347,10 @@ module Virt
       e.vm('Ubuntu').autostart = true
       e.vm('Ubuntu').address = '192.168.122.84'
       e.vm('win11').address = '192.168.122.23'
+      e.vm('BASE').address = '192.168.122.10'
+      e.vm('Fedora').address = '192.168.122.11'
+      # Every VM but win11 is pinned to its address, so win11 is the one that could take another's.
+      %w[BASE Ubuntu Fedora].each { e.vm(_1).pinned = true }
       e
     end
 

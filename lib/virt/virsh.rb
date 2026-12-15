@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'tempfile'
+
 module Virt
   # A libvirt client that drives libvirt by shelling out to the `virsh` CLI (parsing its
   # text output). Install it with `sudo apt install libvirt-clients`.
@@ -210,9 +212,10 @@ module Virt
     #
     #   virsh.health('vt-ubuntu').findings.reject { _1.severity == :ok }
     #
-    # Both definitions, then, on a running VM whose agent is connected, {#guest_storage} and
-    # the guest files {Health.assess} asks for; all spawned, ~0.5 s on vt-ubuntu. A guest that
-    # cannot answer turns into a skipped finding rather than a failed check.
+    # Both definitions, the {#host_network} around the VM, then, on a running VM whose agent is
+    # connected, {#guest_storage} and the guest files {Health.assess} asks for; all spawned,
+    # ~0.5 s on vt-ubuntu. A guest that cannot answer turns into a skipped finding rather than
+    # a failed check.
     #
     # @param domain_name [String] VM name
     # @return [Health]
@@ -221,9 +224,70 @@ module Virt
     def health(domain_name)
       live = domain_config(domain_name)
       inactive = domain_config(domain_name, inactive: true)
+      network = host_network(domain_name, running: live.running)
       guest = guest_or_reason(domain_name) if Health.ask_guest?(live)
-      Health.assess(live, inactive, guest, read_file: ->(path) { @spawned_agent.read_file(domain_name, path) },
+      Health.assess(live, inactive, guest, network: network,
+                                           read_file: ->(path) { @spawned_agent.read_file(domain_name, path) },
                                            file_exist: ->(path) { @spawned_agent.exist?(domain_name, path) })
+    end
+
+    # Who could take the VM's addresses, and what the host believes (see {HostNetwork}): a
+    # `net-dumpxml` per network and a `dumpxml` per VM, spawned like {#domain_config}, then the
+    # bridges' ports from `/sys`, the host's `/proc/net/arp` and QEMU's bridge helper.
+    #
+    # @param domain_name [String] VM name
+    # @param running [Boolean] whether it runs, so has DHCP leases to read
+    # @return [HostNetwork]
+    # @raise [RuntimeError] if `virsh` fails, or prints something it does not document
+    def host_network(domain_name, running:)
+      networks = names(@runner.sync('net-list', '--all', '--name'))
+                 .map { NetworkConfig.from_xml(@runner.sync('net-dumpxml', _1)) }
+      bridges = networks.filter_map(&:bridge)
+      HostNetwork.new(
+        networks: networks,
+        interfaces: names(@runner.sync('list', '--all', '--name')).to_h { [_1, domain_config(_1).interfaces] },
+        # An inactive network has no bridge device, hence no directory.
+        ports: bridges.to_h { |bridge| [bridge, Dir.exist?(brif = "/sys/class/net/#{bridge}/brif") ? Dir.children(brif) : []] },
+        neighbours: HostNetwork.neighbours(File.read('/proc/net/arp'), bridges),
+        leases: running ? HostNetwork.leases(@runner.sync('domifaddr', domain_name, '--source', 'lease')) : {},
+        # `nwfilter-list` rows are a UUID and a name.
+        clean_traffic: @runner.sync('nwfilter-list').lines.any? { _1.split[1] == CleanTraffic::FILTER },
+        bridge_helper: BridgeHelper.read
+      )
+    end
+
+    # Pins one interface of the VM to its address with {CleanTraffic}, the fix {Health} offers
+    # for a VM that can take another's: reserves the address in the network's DHCP, unless it
+    # is reserved already, then puts the filter on the interface. Takes effect at once, and from
+    # every later start.
+    #
+    # The reservation comes first and stops the fix when it fails: a filter on an address
+    # DHCP later moves the VM off would cut it off (design/decisions.md D_clean_traffic).
+    #
+    # @param domain_name [String] VM name
+    # @param mac [String] the interface's MAC
+    # @return [void]
+    # @raise [RuntimeError] if the interface is on no libvirt network, its address is not
+    #   known, or `virsh` refuses, e.g. for an address reserved for another MAC
+    def protect_address(domain_name, mac)
+      live = domain_config(domain_name)
+      interface = live.interfaces.find { _1.mac == mac } or raise "#{domain_name} has no interface #{mac}"
+      network = host_network(domain_name, running: live.running)
+      net = network.network_of(interface) or raise "#{domain_name}: #{mac} is on no libvirt network"
+      address = network.leases[mac] || net.reservations.find { _1.mac == mac }&.ip or
+        raise "#{domain_name}: no address known for #{mac}"
+
+      unless net.reservations.include?(NetworkConfig::Reservation.new(mac, address))
+        @runner.sync('net-update', net.name, 'add', 'ip-dhcp-host', "<host mac='#{mac}' ip='#{address}'/>",
+                     '--live', '--config')
+      end
+      xml = CleanTraffic.interface_xml(@runner.sync('dumpxml', domain_name, '--inactive'), mac, address)
+      Tempfile.create(%w[virtui-interface .xml]) do |file|
+        file.write(xml)
+        file.close
+        @runner.sync('update-device', domain_name, file.path, '--config', *('--live' if live.running))
+      end
+      $log.info "#{domain_name}: #{mac} pinned to #{address} with #{CleanTraffic::FILTER}"
     end
 
     # @param domain_name [String] a running VM with a connected agent
@@ -439,6 +503,10 @@ module Virt
     rescue RuntimeError => e
       raise unless e.message.include?('Storage volume not found')
     end
+
+    # @param list [String] what a `--name` listing printed, one name per line
+    # @return [Array<String>]
+    private def names(list) = list.lines.map(&:strip).reject(&:empty?)
 
     # @param text [String] `Key: value` lines, as `vol-info` and `pool-info` print them
     # @return [Hash{String => String}]

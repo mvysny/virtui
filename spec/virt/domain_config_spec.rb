@@ -60,8 +60,9 @@ describe Virt::DomainConfig do
 
     it 'reads the virtiofs share, the network, the display and the other devices' do
       assert_equal [Virt::DomainConfig::Filesystem.new('virtiofs', '/home/mavi/vt-share', 'share')], c.filesystems
-      # The live XML also names the bridge; the network is what the definition says.
-      assert_equal [Virt::DomainConfig::Interface.new('network', 'default', 'virtio', '52:54:00:cc:79:16')],
+      # The live XML also names the bridge and the tap; the source is what the definition says.
+      assert_equal [Virt::DomainConfig::Interface.new('network', 'default', 'virtio', '52:54:00:cc:79:16',
+                                                      'default', 'virbr0', 'vnet8', nil, [])],
                    c.interfaces
       assert_equal [Virt::DomainConfig::Graphics.new('spice', '127.0.0.1', 5900)], c.graphics
       assert_equal %w[virtio], c.video
@@ -69,6 +70,18 @@ describe Virt::DomainConfig do
       assert_equal ['sound ich9', 'redirdev spicevmc', 'redirdev spicevmc', 'watchdog itco', 'rng virtio'],
                    c.other_devices
     end
+  end
+
+  # Recorded after `update-device --live --config` gave the interface clean-traffic with an IP.
+  it 'reads the nwfilter on an interface, and the address it pins' do
+    interface = config('vt-fedora-clean-traffic').interfaces.first
+    assert_equal ['clean-traffic', ['192.168.124.133']], [interface.filter, interface.filter_ips]
+  end
+
+  it 'reads a stopped interface: no bridge, no target, no filter' do
+    interface = config('vt-ubuntu-inactive').interfaces.first
+    assert_equal ['default', nil, nil, nil, []],
+                 [interface.network, interface.bridge, interface.target, interface.filter, interface.filter_ips]
   end
 
   context 'a BIOS guest with no agent and no declared OS' do

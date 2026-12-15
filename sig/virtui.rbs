@@ -1229,9 +1229,9 @@ module UI
   #   │            M → Grow root filesystem                            ░
   #   └q/ESC to close──────────────────────────────────────────────────┘
   # 
-  # `✓` ok, `·` a note, `!` a warning, `–` not checked. A snapshot of the moment it was asked
-  # for, so a Fix button closes it before its flow starts; picking Health check again shows the
-  # result.
+  # `✓` ok, `·` a note, `!` a warning, `✗` an error, `–` not checked. A snapshot of the moment it
+  # was asked for, so a Fix button closes it before its flow starts; picking Health check again
+  # shows the result.
   # 
   # Tab moves between the buttons; PgUp/PgDn, the arrows and the wheel scroll.
   # 
@@ -1273,6 +1273,12 @@ module UI
     # 
     # _@param_ `finding` — one whose remedy is in {FIXES}
     def fix: (Virt::Health::Finding finding) -> void
+
+    # Asks the user to confirm pinning an interface to its address, naming what the guest loses
+    # by it, then pins it behind a progress dialog.
+    # 
+    # _@param_ `finding` — one whose subject is the interface's MAC
+    def pin_address: (Virt::Health::Finding finding) -> void
 
     # Asks the user to confirm a `virt-xml` edit of the definition, then makes it behind a
     # progress dialog; says to install `virt-xml` instead while it is missing.
@@ -2171,12 +2177,35 @@ module Virt
     # 
     #   virsh.health('vt-ubuntu').findings.reject { _1.severity == :ok }
     # 
-    # Both definitions, then, on a running VM whose agent is connected, {#guest_storage} and
-    # the guest files {Health.assess} asks for; all spawned, ~0.5 s on vt-ubuntu. A guest that
-    # cannot answer turns into a skipped finding rather than a failed check.
+    # Both definitions, the {#host_network} around the VM, then, on a running VM whose agent is
+    # connected, {#guest_storage} and the guest files {Health.assess} asks for; all spawned,
+    # ~0.5 s on vt-ubuntu. A guest that cannot answer turns into a skipped finding rather than
+    # a failed check.
     # 
     # _@param_ `domain_name` — VM name
     def health: (String domain_name) -> Health
+
+    # Who could take the VM's addresses, and what the host believes (see {HostNetwork}): a
+    # `net-dumpxml` per network and a `dumpxml` per VM, spawned like {#domain_config}, then the
+    # bridges' ports from `/sys`, the host's `/proc/net/arp` and QEMU's bridge helper.
+    # 
+    # _@param_ `domain_name` — VM name
+    # 
+    # _@param_ `running` — whether it runs, so has DHCP leases to read
+    def host_network: (String domain_name, running: bool) -> HostNetwork
+
+    # Pins one interface of the VM to its address with {CleanTraffic}, the fix {Health} offers
+    # for a VM that can take another's: reserves the address in the network's DHCP, unless it
+    # is reserved already, then puts the filter on the interface. Takes effect at once, and from
+    # every later start.
+    # 
+    # The reservation comes first and stops the fix when it fails: a filter on an address
+    # DHCP later moves the VM off would cut it off (design/decisions.md D_clean_traffic).
+    # 
+    # _@param_ `domain_name` — VM name
+    # 
+    # _@param_ `mac` — the interface's MAC
+    def protect_address: (String domain_name, String mac) -> void
 
     # _@param_ `domain_name` — a running VM with a connected agent
     # 
@@ -2297,6 +2326,9 @@ module Virt
     # 
     # _@return_ — `virsh vol-pool`'s answer, or `nil` if the image is in no pool
     def pool_of: (String path) -> String?
+
+    # _@param_ `list` — what a `--name` listing printed, one name per line
+    def names: (String list) -> ::Array[String]
 
     # _@param_ `text` — `Key: value` lines, as `vol-info` and `pool-info` print them
     def fields: (String text) -> ::Hash[String, String]
@@ -2426,14 +2458,17 @@ module Virt
   #   @return [Array<Finding>] in the order the window lists them
   class Health < Data
     TRIM_TIMER: String
+    SECURITY_URL: String
 
-    # Judges a VM from its definitions and, when running, its guest.
+    # Judges a VM from its definitions, the network around it and, when running, its guest.
     # 
     # _@param_ `live` — `dumpxml`; on a stopped VM, the persistent definition
     # 
     # _@param_ `inactive` — `dumpxml --inactive`: what the next power-on brings
     # 
     # _@param_ `guest` — the guest's disks; a String says why the guest could not tell; `nil` when it was not asked — the VM is stopped, or has no connected agent, which `live` says
+    # 
+    # _@param_ `network` — the networks, bridges and other VMs around it
     # 
     # _@param_ `read_file` — guest path → its contents, `String`; may raise {GuestAgent::Unavailable}
     # 
@@ -2442,6 +2477,7 @@ module Virt
                        DomainConfig live,
                        DomainConfig inactive,
                        (GuestStorage | String)? guest,
+                       network: HostNetwork,
                        read_file: untyped,
                        file_exist: untyped
                      ) -> Health
@@ -2485,10 +2521,11 @@ module Virt
     # One judgement on one thing.
     # @!attribute [r] severity
     #   @return [Symbol] `:ok`, `:note` (worth knowing, nothing broken), `:warning` (costs
-    #     disk or memory until fixed), or `:skipped` (could not be checked)
+    #     disk or memory, or leaves a hole, until fixed), `:error` (going wrong right now), or
+    #     `:skipped` (could not be checked)
     # @!attribute [r] subject
     #   @return [String] what it is about: `balloon`, `agent`, a disk's target, a mountpoint,
-    #     `trim`, `guest`
+    #     `trim`, `guest`, an interface's MAC, a bridge, an address
     # @!attribute [r] text
     #   @return [String] the finding, e.g. `the host drops this disk's discards`
     # @!attribute [r] fix
@@ -2496,8 +2533,9 @@ module Virt
     # @!attribute [r] remedy
     #   @return [Symbol, nil] the fix as one virtui can run, for {UI::HealthDialog}'s button:
     #     `:grow_root` (Maintenance → Grow root filesystem), `:free_page_reporting`
-    #     ({Virsh#enable_free_page_reporting}) or `:discard` ({Virsh#enable_discard} on the
-    #     disk {#subject} names); `nil` when the fix is the user's to make.
+    #     ({Virsh#enable_free_page_reporting}), `:discard` ({Virsh#enable_discard} on the
+    #     disk {#subject} names) or `:clean_traffic` ({Virsh#protect_address} on the interface
+    #     whose MAC {#subject} is); `nil` when the fix is the user's to make.
     #     A Symbol, not a block: see design/decisions.md D_health_check
     class Finding < Data
       # _@param_ `severity` — see {#severity}
@@ -2518,11 +2556,12 @@ module Virt
                       ) -> void
 
       # _@return_ — `:ok`, `:note` (worth knowing, nothing broken), `:warning` (costs
-      # disk or memory until fixed), or `:skipped` (could not be checked)
+      # disk or memory, or leaves a hole, until fixed), `:error` (going wrong right now), or
+      # `:skipped` (could not be checked)
       attr_reader severity: Symbol
 
       # _@return_ — what it is about: `balloon`, `agent`, a disk's target, a mountpoint,
-      # `trim`, `guest`
+      # `trim`, `guest`, an interface's MAC, a bridge, an address
       attr_reader subject: String
 
       # _@return_ — the finding, e.g. `the host drops this disk's discards`
@@ -2533,8 +2572,9 @@ module Virt
 
       # _@return_ — the fix as one virtui can run, for {UI::HealthDialog}'s button:
       # `:grow_root` (Maintenance → Grow root filesystem), `:free_page_reporting`
-      # ({Virsh#enable_free_page_reporting}) or `:discard` ({Virsh#enable_discard} on the
-      # disk {#subject} names); `nil` when the fix is the user's to make.
+      # ({Virsh#enable_free_page_reporting}), `:discard` ({Virsh#enable_discard} on the
+      # disk {#subject} names) or `:clean_traffic` ({Virsh#protect_address} on the interface
+      # whose MAC {#subject} is); `nil` when the fix is the user's to make.
       # A Symbol, not a block: see design/decisions.md D_health_check
       attr_reader remedy: Symbol?
     end
@@ -2596,6 +2636,84 @@ module Virt
       # 
       # _@return_ — mountpoint → its options
       def mount_options: () -> ::Hash[String, ::Array[String]]
+    end
+
+    # The checks of who can take the VM's addresses, for one {Health.assess}:
+    # 
+    #   ✗ 192.168.124.133    the host sends this address's traffic to 02:00:00:c0:ff:ee, which no VM here has
+    #   ! 52:54:00:85:92:44  no address filter: this VM can take any other VM's address on default
+    #   ! virbr0             vt-ubuntu, vt-bios (stopped), port tap0 can take this VM's address
+    #   ! virbr0             any local user can put a port on it through qemu-bridge-helper
+    # 
+    # One finding per iface, saying whether `clean-traffic` pins its address; one or two per
+    # bridge, saying who else could take it. A filter restrains only the VM it is on, so this
+    # VM's address is safe only when every other port of its bridge is pinned
+    # (design/decisions.md D_clean_traffic).
+    class AddressChecks
+      # _@param_ `live`
+      # 
+      # _@param_ `network`
+      def initialize: (DomainConfig live, HostNetwork network) -> void
+
+      # _@return_ — traffic going elsewhere first, then the interfaces, then the
+      # bridges; none for an interface with no shared link, such as `user` or `direct`, or on
+      # a network libvirt no longer has
+      def findings: () -> ::Array[Finding]
+
+      # _@param_ `iface`
+      # 
+      # _@return_ — whether its filter keeps it to an address of its own
+      def pinned?: (DomainConfig::Interface iface) -> bool
+
+      # _@param_ `net`
+      # 
+      # _@return_ — the other VMs' interfaces on it
+      def others: (NetworkConfig net) -> ::Hash[String, ::Array[DomainConfig::Interface]]
+
+      # _@param_ `iface`
+      # 
+      # _@param_ `net`
+      # 
+      # _@return_ — an `:error` when the host's neighbour entry for the running VM's
+      # address holds another MAC: what the address checks exist to prevent, happening now
+      def misdirected: (DomainConfig::Interface iface, NetworkConfig net) -> Finding?
+
+      # _@param_ `iface`
+      # 
+      # _@param_ `net`
+      def judge: (DomainConfig::Interface iface, NetworkConfig net) -> Finding
+
+      # _@param_ `iface`
+      # 
+      # _@param_ `net`
+      # 
+      # _@return_ — an address it pins that another VM on `net` pins
+      # too, and that VM; libvirt accepts the same `IP` on two interfaces
+      def shared_address: (DomainConfig::Interface iface, NetworkConfig net) -> [String, String]?
+
+      # A warning whose fix pins the interface to its address; virtui runs that fix only where
+      # it can know the address and reserve it (design/decisions.md D_clean_traffic).
+      # 
+      # _@param_ `iface`
+      # 
+      # _@param_ `net`
+      # 
+      # _@param_ `text`
+      def unpinned: (DomainConfig::Interface iface, NetworkConfig net, String text) -> Finding
+
+      # _@param_ `iface` — on a bridge or network libvirt does not own
+      def bridged: (DomainConfig::Interface iface) -> Finding
+
+      # _@param_ `net` — one with {NetworkConfig#own_bridge?}
+      # 
+      # _@return_ — who else on its bridge could take this VM's address, and
+      # whether any local user could join them
+      def bridge: (NetworkConfig net) -> ::Array[Finding]
+
+      # _@param_ `exposed` — the VMs that can take the address
+      # 
+      # _@param_ `foreign` — the ports no VM here has
+      def bridge_fix: (::Array[String] exposed, ::Array[String] foreign) -> String
     end
   end
 
@@ -3335,6 +3453,19 @@ module Virt
     # _@param_ `name` — VM name
     def health: (String name) -> Health
 
+    # Mirrors {Virsh#host_network}: every simulated VM on one NAT network `default`, a pinned
+    # VM's address reserved, and nothing else on its bridge.
+    # 
+    # _@param_ `name` — VM name
+    def host_network: (String name) -> HostNetwork
+
+    # Mirrors {Virsh#protect_address}, which a simulated VM takes at once.
+    # 
+    # _@param_ `name` — VM name
+    # 
+    # _@param_ `mac` — its interface's MAC
+    def protect_address: (String name, String mac) -> void
+
     # Mirrors {Virsh#enable_free_page_reporting}, which a simulated VM takes at once: it has
     # no inactive definition to wait in.
     # 
@@ -3479,6 +3610,12 @@ module Virt
       # `nil` when stopped
       def ip_address: () -> String?
 
+      # _@return_ — its interface's MAC, from its name: QEMU's prefix, then three bytes
+      def mac: () -> String
+
+      # _@return_ — its interface's host end while running, like libvirt's `vnetN`
+      def vnet: () -> String?
+
       # The guest's cumulative swap-out counter: {#swap_out_rate} integrated over the time
       # it has been set, restarting from 0 on every {#start} — which is what a real guest's
       # per-boot `pswpout` does.
@@ -3577,6 +3714,10 @@ module Virt
       # default) simulates a guest the host has no address for
       attr_accessor address: String?
 
+      # _@return_ — whether `clean-traffic` pins its interface to {#address}; `false` by
+      # default, for a VM whose health check offers to pin it
+      attr_accessor pinned: bool
+
       # _@return_ — size of the simulated guest's swap device (4 GiB by default);
       # `nil` simulates a guest whose level cannot be read at all — no guest agent, or no
       # swap configured — which is the other half {Virt::GuestSampler#swap} can return
@@ -3589,6 +3730,81 @@ module Virt
       # via {#memory_app=}
       attr_reader started_initial_apps: Integer
     end
+  end
+
+  # Everything beyond one VM's definition that decides who can take its address: the libvirt
+  # networks, every VM's interfaces, who sits on each bridge, and what the host believes. The
+  # input of {Health.assess}'s address checks:
+  # 
+  #   net = virsh.host_network('vt-fedora')
+  #   net.ports['virbr0']                  # => ["vnet0", "vnet1", "tap0"]
+  #   net.neighbours['192.168.124.133']    # => "52:54:00:85:92:44"
+  # 
+  # @!attribute [r] networks
+  #   @return [Array<NetworkConfig>] every libvirt network, active or not
+  # @!attribute [r] interfaces
+  #   @return [Hash{String => Array<DomainConfig::Interface>}] every VM's, by VM name: a running
+  #     VM's live ones, with their taps, a stopped VM's persistent ones
+  # @!attribute [r] ports
+  #   @return [Hash{String => Array<String>}] each bridge's ports, by bridge
+  # @!attribute [r] neighbours
+  #   @return [Hash{String => String}] the host's resolved IPv4 neighbours on those bridges:
+  #     address → MAC
+  # @!attribute [r] leases
+  #   @return [Hash{String => String}] the VM's DHCP leases from libvirt: MAC → address
+  # @!attribute [r] clean_traffic
+  #   @return [Boolean] whether the host defines the `clean-traffic` nwfilter
+  # @!attribute [r] bridge_helper
+  #   @return [BridgeHelper, nil] `nil` when QEMU's bridge helper is not installed
+  class HostNetwork < Data
+    ATF_COM: Integer
+
+    # The resolved neighbours on some devices, from `/proc/net/arp`.
+    # 
+    # _@param_ `proc_net_arp` — the file
+    # 
+    # _@param_ `devices` — the bridges to keep
+    # 
+    # _@return_ — address → MAC
+    def self.neighbours: (String proc_net_arp, ::Array[String] devices) -> ::Hash[String, String]
+
+    # The IPv4 leases in a `virsh -q domifaddr --source lease` table.
+    # 
+    # _@param_ `domifaddr` — the table; a further address of an interface has `-` for its name and MAC (design/research.md R_virsh_domifaddr)
+    # 
+    # _@return_ — MAC → address, the first IPv4 one of each
+    def self.leases: (String domifaddr) -> ::Hash[String, String]
+
+    # The network an interface is on, by name or by its bridge: a `type='bridge'` interface
+    # may sit straight on a libvirt network's bridge.
+    # 
+    # _@param_ `iface`
+    # 
+    # _@return_ — `nil` for one on no libvirt network
+    def network_of: (DomainConfig::Interface iface) -> NetworkConfig?
+
+    # _@return_ — every libvirt network, active or not
+    attr_reader networks: ::Array[NetworkConfig]
+
+    # _@return_ — every VM's, by VM name: a running
+    # VM's live ones, with their taps, a stopped VM's persistent ones
+    attr_reader interfaces: ::Hash[String, ::Array[DomainConfig::Interface]]
+
+    # _@return_ — each bridge's ports, by bridge
+    attr_reader ports: ::Hash[String, ::Array[String]]
+
+    # _@return_ — the host's resolved IPv4 neighbours on those bridges:
+    # address → MAC
+    attr_reader neighbours: ::Hash[String, String]
+
+    # _@return_ — the VM's DHCP leases from libvirt: MAC → address
+    attr_reader leases: ::Hash[String, String]
+
+    # _@return_ — whether the host defines the `clean-traffic` nwfilter
+    attr_reader clean_traffic: bool
+
+    # _@return_ — `nil` when QEMU's bridge helper is not installed
+    attr_reader bridge_helper: BridgeHelper?
   end
 
   # Ends a running Linux guest the way a stuck console would: Alt+SysRq S, U, then O or B,
@@ -3991,6 +4207,130 @@ module Virt
     end
   end
 
+  # Whether QEMU's `qemu-bridge-helper` lets any local user plug a port of their own into a
+  # bridge: it runs with `CAP_NET_ADMIN` for everyone, and `/etc/qemu/bridge.conf` allows the
+  # bridge. Stock Fedora does both for `virbr0`:
+  # 
+  #   helper = BridgeHelper.read
+  #   helper.open_to_all?('virbr0')   # => true
+  # 
+  # Such a port can take any address on the bridge (design/research.md R_qemu_bridge_helper).
+  # 
+  # == Implementation details
+  # 
+  # The rules are the helper's own: `allow` or `deny` a bridge or `all`, `deny` wins, nothing is
+  # allowed by default, and an `include` that cannot be read is skipped. The helper reads them
+  # as its caller, so a file only some users may read is judged here as the user running virtui.
+  # 
+  # @!attribute [r] path
+  #   @return [String] the helper
+  # @!attribute [r] escalates
+  #   @return [Boolean] whether any local user who runs it gets `CAP_NET_ADMIN`: executable by
+  #     all, and setuid root or holding the capability
+  # @!attribute [r] allowed
+  #   @return [Array<String>] the bridges `allow` names; `all` for every one
+  # @!attribute [r] denied
+  #   @return [Array<String>] the bridges `deny` names; `all` for every one
+  class BridgeHelper < Data
+    CONFIG: String
+    PATHS: ::Array[String]
+
+    # The installed helper and the rules it would apply.
+    # 
+    # _@param_ `paths` — where to look for the helper
+    # 
+    # _@param_ `config` — its rules
+    # 
+    # _@return_ — `nil` when no helper is installed
+    def self.read: (?paths: ::Array[String], ?config: String) -> BridgeHelper?
+
+    # Parses the helper's rules as it does, following `include`.
+    # 
+    #   BridgeHelper.rules('/etc/qemu/bridge.conf', ->(path) { File.read(path) })
+    #   # => [["virbr0"], []]
+    # 
+    # A line the helper rejects ends its file there; in the top file it makes the helper refuse
+    # every bridge.
+    # 
+    # _@param_ `config` — the top file
+    # 
+    # _@param_ `read_file` — path → its contents, `String`; raises `SystemCallError` when it cannot be read
+    # 
+    # _@return_ — the allowed bridges and the denied ones
+    def self.rules: (String config, untyped read_file) -> [::Array[String], ::Array[String]]
+
+    # _@param_ `file`
+    # 
+    # _@param_ `read_file` — see {.rules}
+    # 
+    # _@param_ `allowed` — grows with each `allow`
+    # 
+    # _@param_ `denied` — grows with each `deny`
+    # 
+    # _@return_ — whether the helper accepts every line of the file
+    def self.parse: (
+                      String file,
+                      untyped read_file,
+                      ::Array[String] allowed,
+                      ::Array[String] denied
+                    ) -> bool
+
+    # _@param_ `path` — the helper
+    # 
+    # _@return_ — whether a file capability gives it `CAP_NET_ADMIN`; `false` without
+    # `getcap` to ask
+    def self.capable?: (String path) -> bool
+
+    # Whether the helper would put a port on `bridge`.
+    # 
+    # _@param_ `bridge`
+    def allows?: (String bridge) -> bool
+
+    # Whether any local user can put a port of their own on `bridge`.
+    # 
+    # _@param_ `bridge`
+    def open_to_all?: (String bridge) -> bool
+
+    # _@return_ — the helper
+    attr_reader path: String
+
+    # _@return_ — whether any local user who runs it gets `CAP_NET_ADMIN`: executable by
+    # all, and setuid root or holding the capability
+    attr_reader escalates: bool
+
+    # _@return_ — the bridges `allow` names; `all` for every one
+    attr_reader allowed: ::Array[String]
+
+    # _@return_ — the bridges `deny` names; `all` for every one
+    attr_reader denied: ::Array[String]
+  end
+
+  # libvirt's `clean-traffic` nwfilter, which pins an interface to the addresses its `IP`
+  # parameters name: the VM can then send from no other, so it cannot take another VM's
+  # address (design/research.md R_clean_traffic).
+  module CleanTraffic
+    FILTER: String
+
+    # One interface of a definition, with the filter pinning it to `ip`: what `virsh
+    # update-device` takes.
+    # 
+    #   CleanTraffic.interface_xml(inactive_xml, '52:54:00:cc:79:16', '192.168.124.32')
+    #   # => "<interface type='network'>…<filterref filter='clean-traffic'>
+    #   #       <parameter name='IP' value='192.168.124.32'/></filterref></interface>"
+    # 
+    # Take it from `dumpxml --inactive`: the live one carries the target, the alias and the
+    # port id, which a persistent definition must not get.
+    # 
+    # _@param_ `domain_xml` — the domain's definition
+    # 
+    # _@param_ `mac` — the interface's MAC
+    # 
+    # _@param_ `ip` — the address to pin it to
+    # 
+    # _@return_ — the `<interface>` element; an existing `<filterref>` is replaced
+    def self.interface_xml: (String domain_xml, String mac, String ip) -> String
+  end
+
   # What a domain is *defined* as: the static facts of its `virsh dumpxml`, parsed.
   # 
   #   config = DomainConfig.from_xml(File.read('spec/virt/dumpxml_vt-ubuntu.xml'))
@@ -4365,6 +4705,19 @@ module Virt
     #   @return [String, nil] e.g. `virtio`, `e1000e`
     # @!attribute [r] mac
     #   @return [String, nil]
+    # @!attribute [r] network
+    #   @return [String, nil] the libvirt network of a `type='network'` interface
+    # @!attribute [r] bridge
+    #   @return [String, nil] the host bridge: a `type='bridge'` interface's own, or the one
+    #     libvirt put a running `type='network'` interface on
+    # @!attribute [r] target
+    #   @return [String, nil] the host's end of it, the bridge port, e.g. `vnet0`; only a running
+    #     domain has one
+    # @!attribute [r] filter
+    #   @return [String, nil] the nwfilter on it, e.g. `clean-traffic`
+    # @!attribute [r] filter_ips
+    #   @return [Array<String>] the filter's `IP` parameters: the addresses it lets the guest
+    #     send from; empty when the filter learns one (design/research.md R_clean_traffic)
     class Interface < Data
       # _@return_ — e.g. `network`, `bridge`, `direct`, `user`
       attr_reader type: String
@@ -4376,6 +4729,24 @@ module Virt
       attr_reader model: String?
 
       attr_reader mac: String?
+
+      # _@return_ — the libvirt network of a `type='network'` interface
+      attr_reader network: String?
+
+      # _@return_ — the host bridge: a `type='bridge'` interface's own, or the one
+      # libvirt put a running `type='network'` interface on
+      attr_reader bridge: String?
+
+      # _@return_ — the host's end of it, the bridge port, e.g. `vnet0`; only a running
+      # domain has one
+      attr_reader target: String?
+
+      # _@return_ — the nwfilter on it, e.g. `clean-traffic`
+      attr_reader filter: String?
+
+      # _@return_ — the filter's `IP` parameters: the addresses it lets the guest
+      # send from; empty when the filter learns one (design/research.md R_clean_traffic)
+      attr_reader filter_ips: ::Array[String]
     end
 
     # One `<graphics>`.
@@ -4921,6 +5292,61 @@ module Virt
 
     # Raised when a reply does not arrive within the configured read timeout.
     class Timeout < Virt::VirshSession::TransportError
+    end
+  end
+
+  # What a libvirt network is defined as, from `virsh net-dumpxml`:
+  # 
+  #   net = NetworkConfig.from_xml(File.read('spec/virt/net-dumpxml_default.xml'))
+  #   net.bridge                   # => "virbr0"
+  #   net.own_bridge?              # => true: a NAT network, not a LAN's bridge
+  #   net.reservations.first.ip    # => "192.168.124.133"
+  # 
+  # @!attribute [r] name
+  #   @return [String]
+  # @!attribute [r] forward
+  #   @return [String, nil] `<forward mode=>`: `nat`, `route`, `open`, `bridge`, …; `nil` for an
+  #     isolated network
+  # @!attribute [r] bridge
+  #   @return [String, nil] the host bridge; `nil` for a mode with none, such as `hostdev`
+  # @!attribute [r] dhcp
+  #   @return [Boolean] whether libvirt's dnsmasq hands out IPv4 addresses on it
+  # @!attribute [r] reservations
+  #   @return [Array<Reservation>] the fixed addresses its DHCP hands out, by MAC
+  class NetworkConfig < Data
+    # Parses a network definition.
+    # 
+    # _@param_ `xml` — what `virsh net-dumpxml` printed
+    def self.from_xml: (String xml) -> NetworkConfig
+
+    # Whether libvirt owns this network's bridge, rather than joining a LAN: only then is who
+    # sits on it the host's to decide.
+    def own_bridge?: () -> bool
+
+    attr_reader name: String
+
+    # _@return_ — `<forward mode=>`: `nat`, `route`, `open`, `bridge`, …; `nil` for an
+    # isolated network
+    attr_reader forward: String?
+
+    # _@return_ — the host bridge; `nil` for a mode with none, such as `hostdev`
+    attr_reader bridge: String?
+
+    # _@return_ — whether libvirt's dnsmasq hands out IPv4 addresses on it
+    attr_reader dhcp: bool
+
+    # _@return_ — the fixed addresses its DHCP hands out, by MAC
+    attr_reader reservations: ::Array[Reservation]
+
+    # One `<dhcp><host mac= ip=>`.
+    # @!attribute [r] mac
+    #   @return [String]
+    # @!attribute [r] ip
+    #   @return [String]
+    class Reservation < Data
+      attr_reader mac: String
+
+      attr_reader ip: String
     end
   end
 
