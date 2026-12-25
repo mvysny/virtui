@@ -70,10 +70,11 @@ module Virt
     end
 
     # @param uri [String] e.g. `qemu:///system`, or an alias from `libvirt.conf`
-    # @return [String] the host of a remote one, else the last part of its path
+    # @return [String] the host of a remote one, else the last part of its path, else its scheme:
+    #   `lxc` for `lxc:///`
     def self.label_of(uri)
       parsed = URI.parse(uri)
-      parsed.host.to_s.empty? ? File.basename(parsed.path) : parsed.host
+      [parsed.host, parsed.path.to_s.split('/').last, parsed.scheme].find { !_1.to_s.empty? }
     end
   end
 end

@@ -168,9 +168,12 @@ module UI
     # current cache data, and recomputes the allowed cursor positions. The rows lay
     # themselves out at paint time, so a resize needs no call here.
     #
+    # The cursor stays on its VM, whatever rows come and go above it: the next key acts on that VM.
+    #
     # @return [void]
     def update
       theme = screen.theme
+      selected = current_vm
       domains = @virt_cache.domains.sort_by(&:upcase) # Array<String>
       cursor_positions = [] # allowed cursor positions
       cpus = @virt_cache.cpu_info.cpus
@@ -214,11 +217,13 @@ module UI
           end
         end
       end
+      # A VM's first row is its header; one that is gone leaves the cursor to the nearest VM above.
+      position = (rows.index { _1.vm == selected } if selected) || @list.cursor.position
       @list.items = rows
       @list.cursor = if cursor_positions.empty?
                        Component::List::Cursor.new
                      else
-                       Component::List::Cursor::Limited.new(cursor_positions, position: @list.cursor.position)
+                       Component::List::Cursor::Limited.new(cursor_positions, position: position)
                      end
     end
 

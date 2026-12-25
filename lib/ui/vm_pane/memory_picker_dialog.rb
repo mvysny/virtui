@@ -7,7 +7,7 @@ module UI
     #
     #   MemoryPickerDialog.new(virt_cache, ballooning, 'vt-ubuntu').open
     #
-    #   ┌Memory──────────────────────────────────┐
+    #   ┌Memory: vt-ubuntu───────────────────────┐
     #   │b toggle autoBallooning                 │
     #   │m Max memory & disable autoballooning   │
     #   └────────────────────────────────────────┘
@@ -25,8 +25,8 @@ module UI
         @ballooning = ballooning
         @vm = vm
         running = virt_cache.running?(vm) ? {} : { disabled: 'VM not running' }
-        super('Memory', [['b', 'toggle autoBallooning', running],
-                         ['m', 'Max memory & disable autoballooning', running]]) { pick(_1) }
+        super("Memory: #{vm}", [['b', 'toggle autoBallooning', running],
+                                ['m', 'Max memory & disable autoballooning', running]]) { pick(_1) }
       end
 
       private

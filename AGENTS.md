@@ -41,7 +41,7 @@ Every fact lives in exactly one of these; the others link to it.
 - **`MemLevelRaiseVoter`'s trigger stays above `MemLevelShrinkVoter`'s.** Otherwise both vote on one sample and the VM hunts; `Config::Ballooning#validate` refuses a config that breaks it. See `D_ballooning_voters`.
 - **Config is read once, before the screen exists, and each component gets its slice as a constructor argument** — never the whole `Config`, never a global. See `D_config_file`.
 - **Durations run on the uptime clock (`Cooldown`); specs move them with `Uptime.travel`, never Timecop.** Timecop leaves `CLOCK_MONOTONIC` where it is, so a Timecop'd cooldown test passes vacuously. See `D_cooldown_monotonic`.
-- **The guest-agent reads (swap level, filesystem usage, SysRq mask) are the only reads allowed to go quiet.** A guest that cannot answer is written off and the poll goes on; every other backend failure raises, except that one dead connection of several is logged and left out (`D_fleet`). See `D_guest_agent_backoff`.
+- **The guest-agent reads (swap level, filesystem usage, SysRq mask) are the only reads allowed to go quiet.** A guest that cannot answer is written off and the poll goes on; every other backend failure raises, except that one dead or hung connection of several, or one VM's failed read, is logged and left out (`D_fleet`). See `D_guest_agent_backoff`.
 
 ## Module map
 

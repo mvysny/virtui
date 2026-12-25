@@ -231,6 +231,35 @@ module Tuile
       assert(Screen.instance.overlays.any?(Component::PickerDialog))
     end
 
+    it 'names the VM in every menu, as the list may have moved under the cursor' do
+      { 'p' => 'Power: Ubuntu', 'm' => 'Memory: Ubuntu', 'M' => 'Maintenance: Ubuntu' }.each do |key, caption|
+        window.list.cursor.go(ubuntu)
+        window.handle_key?(key)
+        assert_equal caption, picker.caption.to_s
+        picker.close
+      end
+    end
+
+    it 'keeps the cursor on its VM while others leave and return above it' do
+      all = cache.domains
+      window.list.cursor.go(win11)
+      cache.define_singleton_method(:domains) { all - %w[BASE Ubuntu] }
+      window.update
+      assert_equal 2, window.list.cursor.position
+      assert_equal 'win11', window.send(:current_vm)
+      cache.define_singleton_method(:domains) { all }
+      window.update
+      assert_equal win11, window.list.cursor.position
+    end
+
+    it 'moves the cursor to the nearest VM above when its own is gone' do
+      rest = cache.domains - %w[win11]
+      window.list.cursor.go(win11)
+      cache.define_singleton_method(:domains) { rest }
+      window.update
+      assert_equal 'Ubuntu', window.send(:current_vm)
+    end
+
     it 'm opens the memory picker for a running VM' do
       window.list.cursor.go(4) # Ubuntu is running
       window.handle_key?('m')

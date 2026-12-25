@@ -97,7 +97,14 @@ connection only.
 A connection that fails loses its own VMs and is logged once per outage; the others go on. Failing
 the whole tick, as with one connection, would let a stopped session freeze the system-wide VMs'
 ballooning. A VM that is gone keeps its ballooner, so an outage does not turn ballooning back on
-where the user turned it off. The cost is one more resident `virsh` child per connection and about
+where the user turned it off, but forgets the rest: the VM may have been rebooted unseen. One that
+hangs instead of refusing would hold up everything after it, so each connection's polled reads run
+in a `Fleet::Lane`, on a worker the timer thread waits 8 s for; until that read has ended the
+connection counts as down and is asked nothing, so an outage stalls the tick once and leaves one
+stuck `virsh`, not one per tick. Why not a timeout that kills each `virsh`: every tick would then
+wait it out again. Why not poll the connections in parallel: the tick would still wait for the
+slowest, and healthy ones answer in milliseconds. A read about one VM that fails, as when it stopped
+since the `domstats`, blanks that VM's figures and is logged. The cost is one more resident `virsh` child per connection and about
 5 ms a tick.
 
 ## D_argv_not_shell — Why does `Run` take one argument per word rather than a command string?

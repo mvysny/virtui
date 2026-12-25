@@ -32,9 +32,9 @@ module Virt
   # says so once, at `warn`, so a misconfigured agent is not swallowed with the rest. See
   # design/decisions.md D_guest_agent_backoff.
   #
-  # Timer-thread-confined: the strike counts are unguarded, and the sample under them is
-  # RPCs against a guest that may be sick — exactly the stall that must never reach the UI
-  # thread.
+  # One call at a time, which {Fleet::Lane} sees to: the strike counts are unguarded. Never on the
+  # UI thread: a sample is RPCs against a guest that may be sick — exactly the stall that must
+  # never reach it.
   class GuestSampler
     # How many consecutive failures write a read off, and for how long.
     #

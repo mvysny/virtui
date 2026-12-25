@@ -24,4 +24,13 @@ describe System::Info do
     assert_equal ['nvme0n1p6_crypt'], usage.keys
     assert_equal ['501G/633G (79%) (128G VMs)'], usage.values.map(&:to_s)
   end
+
+  # `df` exits 1 over one path it cannot stat, e.g. an image in /root.
+  it 'leaves an unreachable file out of the disk usage, and keeps the rest' do
+    here = File.expand_path(__FILE__)
+    usage = System::Info.new.disk_usage([['/nonexistent/a.qcow2', 1.GiB], [here, 2.GiB]])
+    assert_equal [[here]], usage.values.map(&:qcow2_files)
+    assert_equal [2.GiB], usage.values.map(&:vm_usage)
+    assert_equal({}, System::Info.new.disk_usage([['/nonexistent/a.qcow2', 1.GiB]]))
+  end
 end

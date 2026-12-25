@@ -211,7 +211,9 @@ module Virt
     private def start
       # The URI goes in the environment, not as `-c`: `virsh` exits when it cannot open a `-c`,
       # but connects to its default lazily, so the child outlives a libvirtd that is down.
-      env = @uri ? CHILD_ENV.merge('LIBVIRT_DEFAULT_URI' => @uri) : CHILD_ENV
+      # `virsh` prefers its own VIRSH_DEFAULT_CONNECT_URI, so the user's must not reach it.
+      env = CHILD_ENV
+      env = env.merge('LIBVIRT_DEFAULT_URI' => @uri, 'VIRSH_DEFAULT_CONNECT_URI' => nil) if @uri
       # `pgroup: true` shields the child from every signal the terminal sends to virtui's
       # process group — a window resize above all, which makes readline repaint a line
       # nobody typed straight into the reply stream. See design/decisions.md D_virsh_own_pgroup.

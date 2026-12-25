@@ -70,11 +70,13 @@ describe Virt::Connection do
     end
   end
 
-  it 'labels a URI by its host, or by the last part of its path' do
+  it 'labels a URI by its host, the last part of its path, or its scheme' do
     assert_equal 'system', described_class.label_of('qemu:///system')
     assert_equal 'session', described_class.label_of('qemu:///session?socket=/run/x')
     assert_equal 'nas', described_class.label_of('qemu+ssh://root@nas/system')
     assert_equal 'my-alias', described_class.label_of('my-alias')
+    assert_equal 'lxc', described_class.label_of('lxc:///')
+    assert_equal 'xen', described_class.label_of('xen:')
   end
 
   it "goes by the process's own groups" do

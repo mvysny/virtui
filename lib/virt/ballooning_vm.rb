@@ -204,6 +204,15 @@ module Virt
       @acted = Cooldown.of(@acted_seconds)
     end
 
+    # Call instead of {#update} while the VM is not listed. It may come back freshly booted, so
+    # it is treated as stopped; only {#enabled?} survives.
+    #
+    # @return [void]
+    def gone
+      stopped 'vm gone, doing nothing'
+      @decided = @status
+    end
+
     private
 
     # {#update} short of the bookkeeping {#standing} reads.
@@ -220,9 +229,7 @@ module Virt
       mem_stat = @virt_cache.memstat(@vmid)
       if mem_stat.nil? || !@virt_cache.running?(@vmid)
         # VM is shut off. Don't fiddle with the memory. Back off until it boots up.
-        @status = Status.new(kind: :stopped, text: 'vm stopped, doing nothing')
-        reset
-        @back_off.arm @boot_back_off_seconds
+        stopped 'vm stopped, doing nothing'
         return
       end
 
@@ -324,6 +331,14 @@ module Virt
       )
       @last_update_at = mem_stat.last_updated
       @virt_cache.set_actual(@vmid, new_actual)
+    end
+
+    # @param text [String] see {Status#text}
+    # @return [void]
+    def stopped(text)
+      @status = Status.new(kind: :stopped, text: text)
+      reset
+      @back_off.arm @boot_back_off_seconds
     end
 
     # Forgets everything observed about a VM we are no longer steering — it is stopped, or

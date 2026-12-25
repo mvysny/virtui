@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'socket'
 require 'timecop'
 require_relative '../spec_helper'
 
@@ -9,7 +10,14 @@ describe Virt::Fleet do
   # An emulated libvirt whose connection can be cut, with {#cut=}.
   let(:cuttable_emulator) do
     Class.new(Virt::VMEmulator) do
-      attr_accessor :cut
+      attr_accessor :cut, :hang, :unreadable
+
+      def ip_address(name)
+        sleep if hang
+        unreadable ? raise('domain is not running') : ('192.0.2.1' if vm(name).running?)
+      end
+
+      def close; end
 
       def domain_data = cut ? raise('connection refused') : super
       def hostinfo = cut ? raise('connection refused') : super
@@ -91,6 +99,37 @@ describe Virt::Fleet do
       assert_equal @session.hostinfo, @fleet.hostinfo
     end
 
+    it 'loses its VMs only when it hangs, holding the tick up once' do
+      @session.start('web')
+      @system.start('web')
+      fleet = described_class.new({ 'system' => @system, 'session' => @session }, 0.1)
+      cache = Virt::Cache.new(fleet, System::Emulator.new)
+      @session.hang = true
+      Timecop.travel(2) { cache.update }
+      assert_equal 3, cache.domains.size
+      refute_nil cache.cache('system / web').ip_address
+      assert_nil cache.cache('session / web').ip_address
+
+      Timecop.travel(4) { cache.update }
+      assert_equal ['system / db', 'system / web'], cache.domains.sort
+      assert_includes @log.string, 'session: libvirt does not answer'
+    ensure
+      fleet&.close
+    end
+
+    it 'blanks the figures of a VM that stopped since the listing, and no other' do
+      @session.start('web')
+      @system.start('web')
+      cache = Virt::Cache.new(@fleet, System::Emulator.new)
+      @session.unreadable = true
+      Timecop.travel(2) { cache.update }
+      assert_equal 3, cache.domains.size
+      assert cache.running?('session / web')
+      assert_nil cache.cache('session / web').ip_address
+      refute_nil cache.cache('system / web').ip_address
+      assert_includes @log.string, 'session / web: cannot read all of its figures: domain is not running'
+    end
+
     it 'keeps ballooning off for a VM the user turned it off for' do
       cache = Virt::Cache.new(@fleet, System::Emulator.new)
       ballooning = Virt::Ballooning.new(cache)
@@ -100,6 +139,7 @@ describe Virt::Fleet do
         @session.cut = cut
         Timecop.travel(2 * (i + 1)) { cache.update }
         ballooning.update
+        assert_equal :stopped, ballooning.standing('session / web').kind if cut
       end
       assert_includes cache.domains, 'session / web'
       refute ballooning.enabled?('session / web')
@@ -113,6 +153,25 @@ describe Virt::Fleet do
     end
     assert_equal by_name.sort, described_class::ROUTED.sort
     assert_empty(described_class::ROUTED.reject { Virt::VMEmulator.method_defined?(_1) })
+    assert_empty described_class::POLLED - described_class::ROUTED
+  end
+
+  # A libvirtd that accepts and never replies. Closing must not wait for it: that is quitting virtui.
+  it 'lists the others and closes at once when a real virsh hangs' do
+    skip 'virsh not installed' unless Virt::Virsh.available?
+
+    Dir.mktmpdir('virtui-hung') do |dir|
+      UNIXServer.open("#{dir}/sock") do
+        fleet = described_class.new({ 'up' => Virt::Virsh.connect('test:///default'),
+                                      'hung' => Virt::Virsh.connect("qemu+unix:///system?socket=#{dir}/sock") }, 1.0)
+        assert_equal ['up / test'], fleet.domain_data.keys
+        assert_includes @log.string, 'hung: libvirt does not answer, so its VMs are not shown: no answer within'
+        started = Cooldown.now
+        assert_equal ['up / test'], fleet.domain_data.keys
+        fleet.close
+        assert_operator Cooldown.now - started, :<, 1.0
+      end
+    end
   end
 
   # Two real connections, in-process: libvirt's test driver needs no daemon.

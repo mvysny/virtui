@@ -118,6 +118,16 @@ describe Virt::VirshSession do
     assert_equal hostile, Virt::VirshSpawn.new.query('-c', 'test:///default', 'echo', hostile)
   end
 
+  it "reads from its own connection whatever the user's VIRSH_DEFAULT_CONNECT_URI" do
+    original = ENV.fetch('VIRSH_DEFAULT_CONNECT_URI', nil)
+    ENV['VIRSH_DEFAULT_CONNECT_URI'] = 'qemu+unix:///system?socket=/nonexistent'
+    session = Virt::VirshSession.new(uri: 'test:///default')
+    assert_equal 'test:///default', session.query('uri').strip
+  ensure
+    ENV['VIRSH_DEFAULT_CONNECT_URI'] = original
+    session&.close
+  end
+
   # `virsh -c` would exit at once; the session must be there when libvirtd comes back.
   it 'outlives a connection it cannot open, and spawns on the same one' do
     uri = 'qemu+unix:///system?socket=/nonexistent'

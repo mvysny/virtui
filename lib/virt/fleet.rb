@@ -14,7 +14,8 @@ module Virt
   # even with one connection, or a VM of the same name appearing later would rename the first one
   # under an open menu. See design/decisions.md D_fleet.
   #
-  # As thread-safe as the {Virsh}es in it; {#domain_data} is the timer thread's.
+  # As thread-safe as the {Virsh}es in it, except {#domain_data} and the {POLLED} calls: those are
+  # the timer thread's.
   class Fleet
     # libvirt refuses a `/` in a VM's name, so the first one always ends the label.
     # @return [String]
@@ -30,6 +31,11 @@ module Virt
       grow_root start shutdown reboot reset force_off sysrq_power_off sysrq_reboot open_viewer
     ].freeze
 
+    # The {ROUTED} calls every tick makes, which go through the connection's {Lane}: a libvirt that
+    # hangs must not hold up the other connections' VMs.
+    # @return [Array<Symbol>]
+    POLLED = %i[guest_swap guest_fs_usage guest_sysrq_mask guest_os ip_address forget_guest revive_guest].freeze
+
     # @param label [String] a connection's label; holds no `/`
     # @param name [String] the VM's name in libvirt
     # @return [String] the VM's id, e.g. `system / vt-ubuntu`
@@ -43,14 +49,17 @@ module Virt
     end
 
     # @param backends [Hash{String => Virsh}] by label, in the order they are polled
+    # @param deadline [Float] seconds one polled read may take (see {Lane})
     # @raise [ArgumentError] with none, or a label holding a `/`
-    def initialize(backends)
+    def initialize(backends, deadline = Lane::DEADLINE_SECONDS)
       raise ArgumentError, 'no connections' if backends.empty?
 
       bad = backends.keys.find { _1.include?('/') }
       raise ArgumentError, "a label cannot hold a '/': #{bad}" if bad
 
       @backends = backends
+      # Hash{String => Lane}, by label.
+      @lanes = backends.transform_values { Lane.new(deadline: deadline) }
       # Hash{String => true}: the labels whose last poll failed, so an outage is logged once.
       @down = {}
     end
@@ -59,19 +68,20 @@ module Virt
       define_method(call) do |id, *args, **options|
         label, name = self.class.split(id)
         backend = @backends[label] || raise("no connection for VM '#{id}'")
-        backend.public_send(call, name, *args, **options)
+        answer = -> { backend.public_send(call, name, *args, **options) }
+        POLLED.include?(call) ? @lanes[label].run(&answer) : answer.call
       end
     end
 
-    # Every connection's VMs. One that fails is logged, once per outage, and its VMs are left out
-    # until it answers again, so that it does not take the others down with it.
+    # Every connection's VMs. One that fails or hangs is logged, once per outage, and its VMs are
+    # left out until it answers again, so that it does not take the others down with it.
     #
     # @return [Hash{String => DomainData}] by VM id, which is also its {DomainInfo#name}
     # @raise [RuntimeError] if every connection fails: the last one's error
     def domain_data
       error = nil
       answers = @backends.filter_map do |label, backend|
-        data = backend.domain_data
+        data = @lanes[label].run { backend.domain_data }
         $log.info("#{label}: libvirt answers again") if @down.delete(label)
         [label, data]
       rescue StandardError => e
@@ -91,8 +101,8 @@ module Virt
     # @raise [RuntimeError] if none does: the last one's error
     def hostinfo
       error = nil
-      @backends.each_value do |backend|
-        return backend.hostinfo
+      @backends.each do |label, backend|
+        return @lanes[label].run { backend.hostinfo }
       rescue StandardError => e
         # Not logged here: {#domain_data} polls the same connection next, and says so.
         error = e
@@ -104,7 +114,10 @@ module Virt
     def virt_xml_available? = @backends.each_value.first.virt_xml_available?
 
     # @return [void]
-    def close = @backends.each_value(&:close)
+    def close
+      @lanes.each_value(&:close)
+      @backends.each_value(&:close)
+    end
 
     # @param label [String]
     # @param name [String]

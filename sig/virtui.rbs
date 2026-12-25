@@ -291,6 +291,8 @@ module UI
     # Rebuilds every VM's rows (overview + guest/host CPU, RAM and disk bars) from the
     # current cache data, and recomputes the allowed cursor positions. The rows lay
     # themselves out at paint time, so a resize needs no call here.
+    # 
+    # The cursor stays on its VM, whatever rows come and go above it: the next key acts on that VM.
     def update: () -> void
 
     # Handles a key press: `/` opens search; `p`/`v`/`m`/`d`/`i`/`M` act on the VM under the
@@ -631,7 +633,7 @@ module UI
     # 
     #   PowerPickerDialog.new(virt_cache, 'vt-ubuntu').open
     # 
-    #   ┌Power─────────────────────────────────────────┐
+    #   ┌Power: vt-ubuntu──────────────────────────────┐
     #   │s Start (VM not stopped)                      │
     #   │o shut dOwn gracefully                        │
     #   │u sync, remoUnt ro, power off (SysRq)         │
@@ -669,7 +671,7 @@ module UI
     # 
     #   MemoryPickerDialog.new(virt_cache, ballooning, 'vt-ubuntu').open
     # 
-    #   ┌Memory──────────────────────────────────┐
+    #   ┌Memory: vt-ubuntu───────────────────────┐
     #   │b toggle autoBallooning                 │
     #   │m Max memory & disable autoballooning   │
     #   └────────────────────────────────────────┘
@@ -695,7 +697,7 @@ module UI
     # 
     #   MaintenancePickerDialog.new(virt_cache, 'vt-ubuntu').open
     # 
-    #   ┌Maintenance──────────────────────────────────────────┐
+    #   ┌Maintenance: vt-ubuntu───────────────────────────────┐
     #   │r Resize disk image… (shut the VM down first)        │
     #   │g Grow root filesystem…                              │
     #   │h Health check… (full scan: VM running)              │
@@ -1837,6 +1839,17 @@ module Virt
     # if the image isn't found on any tracked disk
     def host_disk_usage: (DiskStat disk_stat) -> ResourceUsage?
 
+    # One VM's new entry: its snapshot plus the reads made per VM. One of those that fails, as when
+    # the VM stopped since the snapshot, is logged and blanks what was not read yet; the snapshot
+    # stands, and so does every other VM's tick.
+    # 
+    # _@param_ `domain` — VM name
+    # 
+    # _@param_ `data` — this tick's snapshot
+    # 
+    # _@param_ `previous` — the last tick's entry
+    def vm_cache: (String domain, DomainData data, VMCache? previous) -> VMCache
+
     # A running guest's filesystem usage: the last good read while it is fresh, else a new one.
     # 
     # _@param_ `domain` — VM name; must be running
@@ -2047,10 +2060,12 @@ module Virt
   # even with one connection, or a VM of the same name appearing later would rename the first one
   # under an open menu. See design/decisions.md D_fleet.
   # 
-  # As thread-safe as the {Virsh}es in it; {#domain_data} is the timer thread's.
+  # As thread-safe as the {Virsh}es in it, except {#domain_data} and the {POLLED} calls: those are
+  # the timer thread's.
   class Fleet
     SEPARATOR: String
     ROUTED: ::Array[Symbol]
+    POLLED: ::Array[Symbol]
 
     # _@param_ `label` — a connection's label; holds no `/`
     # 
@@ -2065,10 +2080,12 @@ module Virt
     def self.split: (String id) -> ([String, String] | [NilClass, String])
 
     # _@param_ `backends` — by label, in the order they are polled
-    def initialize: (::Hash[String, Virsh] backends) -> void
+    # 
+    # _@param_ `deadline` — seconds one polled read may take (see {Lane})
+    def initialize: (::Hash[String, Virsh] backends, ?Float deadline) -> void
 
-    # Every connection's VMs. One that fails is logged, once per outage, and its VMs are left out
-    # until it answers again, so that it does not take the others down with it.
+    # Every connection's VMs. One that fails or hangs is logged, once per outage, and its VMs are
+    # left out until it answers again, so that it does not take the others down with it.
     # 
     # _@return_ — by VM id, which is also its {DomainInfo#name}
     def domain_data: () -> ::Hash[String, DomainData]
@@ -2089,6 +2106,35 @@ module Virt
     # 
     # _@return_ — the VM's id, and its data renamed to it
     def labelled: (String label, String name, DomainData data) -> [String, DomainData]
+
+    # Runs one connection's polled reads, giving up on one that hangs:
+    # 
+    #   lane = Lane.new
+    #   lane.run { virsh.domain_data }   # the block's answer, or its exception
+    #   lane.run { virsh.domain_data }   # raises after 8s if libvirt accepted and never replied…
+    #   lane.run { virsh.domain_data }   # …and at once from then on, until that read has ended
+    #   lane.close
+    # 
+    # A read given up on is left running, its answer dropped: one stuck `virsh` per outage rather
+    # than one per tick. See design/decisions.md D_fleet.
+    # 
+    # == Thread-safety
+    # 
+    # Reads never overlap, so what they touch needs no lock ({GuestSampler}). {#run} is for one
+    # thread, the one that polls; {#close} may come from another.
+    class Lane
+      DEADLINE_SECONDS: Float
+
+      # _@param_ `deadline` — seconds a read may take; lowered by the specs, which hang one
+      def initialize: (?deadline: Float) -> void
+
+      # _@return_ — the block's answer
+      def run: () ?{ () -> Object } -> Object
+
+      # Stops a read still running, which would otherwise hold its {VirshSession}'s mutex and
+      # block that one's {VirshSession#close}.
+      def close: () -> void
+    end
   end
 
   # A libvirt client that drives libvirt by shelling out to the `virsh` CLI (parsing its
@@ -3031,7 +3077,8 @@ module Virt
     # debug-logs the outcome. Call every ~2 seconds.
     # 
     # A VM that is gone keeps its ballooner: its connection may only be down ({Fleet#domain_data}),
-    # and coming back must not turn on again the ballooning a user turned off.
+    # and coming back must not turn on again the ballooning a user turned off. It may equally have
+    # been rebooted meanwhile, so nothing else is kept ({BallooningVM#gone}).
     def update: () -> void
 
     # Debug-logs the status of every running VM's ballooner.
@@ -3106,7 +3153,8 @@ module Virt
 
     # _@param_ `uri` — e.g. `qemu:///system`, or an alias from `libvirt.conf`
     # 
-    # _@return_ — the host of a remote one, else the last part of its path
+    # _@return_ — the host of a remote one, else the last part of its path, else its scheme:
+    # `lxc` for `lxc:///`
     def self.label_of: (String uri) -> String
 
     # _@return_ — what its VMs are shown under (see {Fleet}), and its table in the config
@@ -4152,6 +4200,10 @@ module Virt
     # {Status#text}; the rest of the ticks only reach the debug log, through {Ballooning}.
     def update: () -> void
 
+    # Call instead of {#update} while the VM is not listed. It may come back freshly booted, so
+    # it is treated as stopped; only {#enabled?} survives.
+    def gone: () -> void
+
     # {#update} short of the bookkeeping {#standing} reads.
     def step: () -> void
 
@@ -4175,6 +4227,9 @@ module Virt
                   String report,
                   ::Array[untyped] voters
                 ) -> void
+
+    # _@param_ `text` — see {Status#text}
+    def stopped: (String text) -> void
 
     # Forgets everything observed about a VM we are no longer steering — it is stopped, or
     # the user switched ballooning off. Its guest's counters reset with it, so nothing seen
@@ -5026,9 +5081,9 @@ module Virt
   # says so once, at `warn`, so a misconfigured agent is not swallowed with the rest. See
   # design/decisions.md D_guest_agent_backoff.
   # 
-  # Timer-thread-confined: the strike counts are unguarded, and the sample under them is
-  # RPCs against a guest that may be sick — exactly the stall that must never reach the UI
-  # thread.
+  # One call at a time, which {Fleet::Lane} sees to: the strike counts are unguarded. Never on the
+  # UI thread: a sample is RPCs against a guest that may be sick — exactly the stall that must
+  # never reach it.
   class GuestSampler
     FAILURES_BEFORE_BACKOFF: Integer
     BACKOFF_SECONDS: Integer
@@ -5905,7 +5960,8 @@ module System
     # 
     # Runs `df` on the given files and groups the results by physical disk, folding each
     # file's size into that disk's {DiskUsage}. Returns an empty hash when `qcow2_files`
-    # is empty.
+    # is empty. A file this user cannot reach, as one in `/root`, is left out: `df` fails as a
+    # whole over one such path.
     # 
     # _@param_ `qcow2_files` — `[path, size_in_bytes]` pairs for the qcow2 files used by VMs
     # 

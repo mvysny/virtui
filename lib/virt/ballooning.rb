@@ -22,11 +22,14 @@ module Virt
     # debug-logs the outcome. Call every ~2 seconds.
     #
     # A VM that is gone keeps its ballooner: its connection may only be down ({Fleet#domain_data}),
-    # and coming back must not turn on again the ballooning a user turned off.
+    # and coming back must not turn on again the ballooning a user turned off. It may equally have
+    # been rebooted meanwhile, so nothing else is kept ({BallooningVM#gone}).
     #
     # @return [void]
     def update
-      @virt_cache.domains.each do |vm|
+      domains = @virt_cache.domains
+      @ballooning.except(*domains).each_value(&:gone)
+      domains.each do |vm|
         @ballooning[vm] ||= BallooningVM.new(@virt_cache, vm, config: @config,
                                                               enabled: @connections.of(Fleet.split(vm).first).ballooning)
         @ballooning[vm].update
