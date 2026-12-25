@@ -117,6 +117,8 @@ describe Virt::Fleet do
 
   # Two real connections, in-process: libvirt's test driver needs no daemon.
   it 'runs over real virsh connections, one of them unreachable' do
+    skip 'virsh not installed' unless Virt::Virsh.available?
+
     fleet = described_class.new('up' => Virt::Virsh.connect('test:///default'),
                                 'down' => Virt::Virsh.connect('qemu+unix:///system?socket=/nonexistent'))
     assert_equal ['up / test'], fleet.domain_data.keys
