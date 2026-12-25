@@ -247,11 +247,23 @@ beside one in `libvirt`. **[verified 2026-12-25, vt-fedora]**
   and a piped `virsh -c` exits instead of showing its prompt.
 - On a desktop the session's own polkit agent would presumably show a dialog instead.
   **[unverified]**
-- On a session connection `nwfilter-list` fails with `connection not open`, `net-list` is empty,
-  `domstats` has the balloon figures, `pool-list` works, and `domifaddr` is empty for a VM with
-  user-mode networking. **[verified 2026-12-25, dev box]**
-- `domstats` for a fleet costs about 5 ms wall and 0.3 ms client CPU on either connection.
+
+## R_libvirt_session — what a VM on `qemu:///session` can and cannot do
+
+- `domstats` has the balloon figures, the guest agent answers, and `setmem` moves the balloon of a
+  running guest, down as well as up. **[verified 2026-12-25, libvirt 12.6.0, a Fedora 45 guest]**
+- `nwfilter-list` fails with `connection not open`; `net-list` succeeds and is empty; `pool-list`
+  works. `domifaddr` succeeds and is empty for a VM with user-mode networking.
+  **[verified 2026-12-25]**
+- `domstats` for a fleet costs about 5 ms wall and 0.3 ms client CPU, as on the system connection.
   **[verified 2026-12-25, 200 calls in one `virsh`]**
+- Connecting starts the user's own `virtqemud`. After it is killed, a `virsh` REPL fails one command
+  with `Disconnected from qemu:///session due to end of file`, reconnects, and so starts it again;
+  the VM runs on throughout. **[verified 2026-12-25]**
+- `virsh -c <uri>` exits when it cannot connect. With the URI in `LIBVIRT_DEFAULT_URI` instead, the
+  REPL starts anyway and connects at each command. **[verified 2026-12-25]**
+- libvirt refuses a VM name with a `/`: `name a/b cannot contain '/'`. **[verified 2026-12-25,
+  `src/conf/domain_postparse.c`]**
 
 ## R_linux_swap — how the Linux guest kernel treats swapped pages
 

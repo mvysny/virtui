@@ -74,6 +74,33 @@ floor is spawning. The `VIRTUI_VIRSH_SESSION=1` opt-in that gated the trial is g
 fallback that costs a one-line edit in `bin/virtui` is cheap to keep, an environment variable
 that has to keep working is not.
 
+## D_fleet — Why are the VMs of all connections merged into one backend, under `label / name`?
+
+libvirt keeps the system-wide VMs and each user's own in two libvirts, and one connection sees one
+of them; which one plain `virsh` picks depends on the distro (`R_libvirt_default_uri`), so on
+Fedora virtui showed nothing of the system-wide ones. `Virt::Fleet` holds one `Virt::Virsh` per
+connection and answers the same calls, so the cache, the ballooning and the UI did not change shape:
+to them a VM's id is still one String. The id is `system / vt-ubuntu`: names are unique per
+connection only, and libvirt refuses a `/` in one, so the id cannot be ambiguous. The label comes
+first and is always there, even with one connection. Why not only when two names clash: the id
+would change when a namesake appears, and a power menu open on the first VM would act on the
+other. Why not `name (session)`: labels in front line up and group in the list, and fit a remote
+host a user names. Why not a `VMId` value object: every layer above passes the id on untouched.
+
+`Virt::Connection.all` picks what to open. The `libvirt` group decides on the system one, and an
+outsider's virtui never tries it: `virsh` would ask for a password on the terminal, on top of the
+screen, and no flag stops it (`R_libvirt_polkit_prompt`). The price is a user let in by a polkit
+rule of their own but not in the group, who has `LIBVIRT_DEFAULT_URI` for it. The session is opened
+only when it has a VM or runs, since connecting starts it. `LIBVIRT_DEFAULT_URI` means that one
+connection only; `uri_default` in `libvirt.conf` is ignored, because the README used to tell Fedora
+users to set it.
+
+A connection that fails loses its own VMs and is logged once per outage; the others go on. Failing
+the whole tick, as with one connection, would let a stopped session freeze the system-wide VMs'
+ballooning. A VM that is gone keeps its ballooner, so an outage does not turn ballooning back on
+where the user turned it off. The cost is one more resident `virsh` child per connection and about
+5 ms a tick.
+
 ## D_argv_not_shell — Why does `Run` take one argument per word rather than a command string?
 
 `Run.sync(*argv)` / `Run.async(*argv)`: with more than one element Open3 execs directly, no
@@ -805,7 +832,9 @@ raises: a misspelled key that silently does nothing is the classic config bug, a
 virtui refusing a newer file names the key. The first error raises; with a handful of keys one
 fix per run is fine. First found, not merged: "which file set this?" then has a one-word
 answer, and merging earns its rules (arrays, per-VM tables, provenance) only once two people
-configure one host. Read once, before the screen: starting on the defaults would hide that a
+configure one host. A connection has a table of its own, `[connections.session]`, named by the label
+its VMs are shown under (`D_fleet`), rather than a list of labels under `[ballooning]`: what else a
+connection needs goes beside it. Read once, before the screen: starting on the defaults would hide that a
 setting is not in effect, and reloading would make every component re-read its slice. Units
 live in the key (`min_actual_gib = 8`), so nothing parses `"8 GiB"`. Global keys only, until a
 VM needs its own floor or trigger. Each component gets its slice as a constructor argument, so

@@ -32,6 +32,18 @@ describe Virt::Ballooning do
     assert b.enabled?('Ubuntu')
   end
 
+  it 'starts the VMs of a connection disabled when the config says so, and lets the user enable one' do
+    fleet = Virt::Fleet.new('system' => Virt::VMEmulator.demo, 'session' => Virt::VMEmulator.demo)
+    connections = Config::Connections.new(session: Config::Connection.new(ballooning: false))
+    b = Virt::Ballooning.new(Virt::Cache.new(fleet, System::Emulator.new), connections: connections)
+    b.update
+    assert b.enabled?('system / Ubuntu')
+    refute b.enabled?('session / Ubuntu')
+    b.toggle_enable('session / Ubuntu')
+    b.update
+    assert b.enabled?('session / Ubuntu')
+  end
+
   it 'enabled toggles a single VM on and off' do
     _cache, b = build
     b.update

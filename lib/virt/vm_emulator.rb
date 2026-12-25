@@ -165,9 +165,10 @@ module Virt
 
     # Mirrors {Virsh#volume}: every simulated VM's image is in the `default` pool.
     #
+    # @param _name [String] VM name; the path is enough here too
     # @param path [String] the image, as {VMEmulator::VM#disk_path} names it
     # @return [Volume, nil] `nil` for a path no simulated VM has
-    def volume(path)
+    def volume(_name, path)
       vm = @vms.values.find { _1.disk_path == path } || return
       Volume.new(path: path, pool: 'default', capacity: vm.disk_capacity, allocation: 64.GiB,
                  pool_available: POOL_AVAILABLE)
@@ -175,12 +176,13 @@ module Virt
 
     # Mirrors {Virsh#resize_volume}, refusing what libvirt refuses.
     #
+    # @param _name [String] VM name
     # @param path [String] the image (see {#volume})
     # @param capacity [Integer] the new size, in bytes
     # @return [void]
     # @raise [RuntimeError] for an unknown image, a running VM's, or a capacity below the
     #   current one
-    def resize_volume(path, capacity)
+    def resize_volume(_name, path, capacity)
       vm = @vms.values.find { _1.disk_path == path } || raise("no storage vol with matching path '#{path}'")
       raise "qemu-img: Could not open '#{path}': Failed to get \"write\" lock" if vm.running?
       raise "Can't shrink capacity below current capacity" if capacity < vm.disk_capacity
@@ -269,6 +271,11 @@ module Virt
 
       vm.discard = 'unmap'
     end
+
+    # Mirrors {Virsh#open_viewer}: a simulated VM has no console to open.
+    # @param name [String] VM name
+    # @return [void]
+    def open_viewer(name) = $log.info("#{name}: a simulated VM has no console")
 
     # Mirrors {Virsh#virt_xml_available?}: the demo needs no `virt-xml`.
     # @return [Boolean] `true`

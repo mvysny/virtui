@@ -214,6 +214,14 @@ describe Virt::Virsh do
                     [:sync, 'domifaddr', 'vt-bios', '--source', 'lease'], [:sync, 'nwfilter-list']], runner.calls
       assert_equal([:skipped, 'guest'], health.findings.last.then { [_1.severity, _1.subject] })
     end
+
+    # A user's own libvirt has no networks, and refuses nwfilter-list with "connection not open".
+    it 'asks a session for no filters, and names the connection in its fixes' do
+      answers = host_answers(File.read('spec/virt/dumpxml_vt-bios.xml')).merge('net-list' => '').except('nwfilter-list')
+      health = Virt::Virsh.new(runner: scripted(answers), uri: 'qemu:///session').health('vt-bios')
+      assert_includes health.findings.filter_map(&:fix).join("\n"),
+                      'virt-xml --connect qemu:///session vt-bios --edit target=sda --disk discard=unmap'
+    end
   end
 
   context 'protect_address' do
@@ -283,6 +291,14 @@ describe Virt::Virsh do
       ENV['LIBVIRT_DEFAULT_URI'] = uri
     end
 
+    it "edits the VM of the client's own connection" do
+      virsh = Virt::Virsh.new(uri: 'test:///default')
+      skip 'virt-xml not installed' unless virsh.virt_xml_available?
+
+      virsh.enable_free_page_reporting('test')
+      assert_raises(RuntimeError) { virsh.enable_free_page_reporting('no-such-vm') }
+    end
+
     it 'finds virt-xml on the PATH only' do
       Dir.mktmpdir do |dir|
         path = ENV.fetch('PATH')
@@ -300,7 +316,7 @@ describe Virt::Virsh do
 
   context 'volume' do
     it 'parses the vol-pool, vol-info and pool-info it is handed' do
-      vol = Virt::Virsh.new.volume('/var/lib/libvirt/images/vt-ubuntu.qcow2', "default\n",
+      vol = Virt::Virsh.new.volume('it', '/var/lib/libvirt/images/vt-ubuntu.qcow2', "default\n",
                                    File.read('spec/virt/vol_info_vt-ubuntu.txt'),
                                    File.read('spec/virt/pool_info_default.txt'))
       assert_equal Virt::Volume.new(path: '/var/lib/libvirt/images/vt-ubuntu.qcow2', pool: 'default',
@@ -313,7 +329,7 @@ describe Virt::Virsh do
       replies = { 'vol-pool' => "default\n", 'vol-info' => File.read('spec/virt/vol_info_vt-ubuntu.txt'),
                   'pool-info' => File.read('spec/virt/pool_info_default.txt') }
       runner.define_singleton_method(:sync) { |*args| record(:sync, args) && replies.fetch(args.first) }
-      Virt::Virsh.new(runner: runner).volume('/img/it.qcow2')
+      Virt::Virsh.new(runner: runner).volume('it', '/img/it.qcow2')
       assert_equal [[:sync, 'vol-pool', '/img/it.qcow2'], [:sync, 'vol-info', '--bytes', '/img/it.qcow2'],
                     [:sync, 'pool-info', '--bytes', 'default']], runner.calls
     end
@@ -324,21 +340,21 @@ describe Virt::Virsh do
         raise "Command 'virsh -q vol-pool /home/it.qcow2' failed with 1: error: failed to get vol '/home/it.qcow2'\n" \
               "error: Storage volume not found: no storage vol with matching path '/home/it.qcow2'"
       end
-      assert_nil Virt::Virsh.new(runner: runner).volume('/home/it.qcow2')
+      assert_nil Virt::Virsh.new(runner: runner).volume('it', '/home/it.qcow2')
       runner.define_singleton_method(:sync) { |*| raise 'error: failed to connect to the hypervisor' }
-      assert_raises(RuntimeError) { Virt::Virsh.new(runner: runner).volume('/home/it.qcow2') }
+      assert_raises(RuntimeError) { Virt::Virsh.new(runner: runner).volume('it', '/home/it.qcow2') }
     end
 
     it 'raises on a vol-info without the byte count' do
       assert_raises(RuntimeError) do
-        Virt::Virsh.new.volume('/img/it.qcow2', 'default', "Capacity:       14,00 GiB\n", "Available: 1\n")
+        Virt::Virsh.new.volume('it', '/img/it.qcow2', 'default', "Capacity:       14,00 GiB\n", "Available: 1\n")
       end
     end
 
     it 'resize_volume spawns vol-resize with the bytes, never --shrink' do
       Helpers.setup_dummy_logger
       runner = RecordingRunner.new
-      Virt::Virsh.new(runner: runner).resize_volume('/img/it.qcow2', 24.GiB)
+      Virt::Virsh.new(runner: runner).resize_volume('it', '/img/it.qcow2', 24.GiB)
       assert_equal [[:sync, 'vol-resize', '/img/it.qcow2', 24.GiB.to_s]], runner.calls
     end
   end

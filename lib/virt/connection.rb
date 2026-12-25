@@ -1,55 +1,79 @@
 # frozen_string_literal: true
 
 require 'etc'
+require 'uri'
 
 module Virt
-  # Which libvirt `virsh` reached, and whether that leaves the host's system-wide VMs out.
-  # libvirt keeps those (`qemu:///system`) apart from each user's own (`qemu:///session`), and
-  # one connection sees one of the two; which one plain `virsh` picks depends on the distro
-  # (design/research.md R_libvirt_default_uri).
+  # One libvirt to show the VMs of. libvirt keeps a host's system-wide VMs (`qemu:///system`)
+  # apart from each user's own (`qemu:///session`), and {.all} picks the ones to open:
   #
-  #   Connection.read(runner).warning   # => "Showing only your own VMs (qemu:///session), …"
+  #   Connection.all.map(&:label)   # => ["system", "session"]
   #
+  # @!attribute [r] label
+  #   @return [String] what its VMs are shown under (see {Fleet}), and its table in the config
+  #     file's `[connections]`
   # @!attribute [r] uri
-  #   @return [String] the connection's URI, e.g. `qemu:///system`
-  # @!attribute [r] libvirt_group
-  #   @return [Boolean] whether this process runs with the `libvirt` group, which lets a user
-  #     manage the system-wide VMs
-  class Connection < Data.define(:uri, :libvirt_group)
+  #   @return [String] what `virsh -c` takes
+  class Connection < Data.define(:label, :uri)
     # The group's name on Debian, Ubuntu and Fedora alike.
     # @return [String]
     GROUP = 'libvirt'
 
-    # @param runner [VirshSpawn, VirshSession] transport to ask through
-    # @return [Connection]
-    # @raise [RuntimeError] if `virsh` cannot connect
-    def self.read(runner)
-      new(uri: runner.query('uri').strip, libvirt_group: libvirt_group?)
+    # The connections virtui opens: the system-wide one if the user may, and the user's own if it
+    # can hold a VM. `$LIBVIRT_DEFAULT_URI`, when set, is the only one. Logs what it leaves out.
+    #
+    # Goes by the group and never tries: `virsh` would ask an outsider for a password on the
+    # terminal, on top of the screen, and no flag stops it (design/research.md
+    # R_libvirt_polkit_prompt).
+    #
+    # @param env [Hash{String => String}] the environment
+    # @param uid [Integer] the effective user; root needs no group, and has no VMs of its own
+    # @param member [Boolean] whether the user is in the {GROUP}
+    # @return [Array<Connection>] at least one
+    def self.all(env = ENV, uid: Process.euid, member: group?)
+      only = env['LIBVIRT_DEFAULT_URI'].to_s
+      unless only.empty?
+        $log.info("LIBVIRT_DEFAULT_URI is set: showing only the VMs of #{only}")
+        return [new(label: label_of(only), uri: only)]
+      end
+
+      system = new(label: 'system', uri: 'qemu:///system')
+      session = new(label: 'session', uri: 'qemu:///session')
+      return [system] if uid.zero?
+      return [system, *(session if session_vms?(env))] if member
+
+      $log.warn("Not showing the system-wide VMs: your user is not in the '#{GROUP}' group. " \
+                "Run `sudo usermod -aG #{GROUP} $USER`, then log out and in")
+      [session]
     end
 
     # The process's own groups, not `/etc/group`'s: a `usermod` counts only from the next login.
     # @param name [String] the group; the specs pass their own
     # @return [Boolean] whether this process runs with it; `false` when the host has no such group
-    def self.libvirt_group?(name = GROUP)
+    def self.group?(name = GROUP)
       Process.groups.include?(Etc.getgrnam(name).gid)
     rescue ArgumentError
       false # no such group on this host
     end
 
-    # @return [Boolean] whether this is a user's own libvirt rather than the system-wide one
-    def session? = uri.match?(%r{/session(\?|\z)})
-
-    # Goes by the URI, not by the group: a member still gets the session one on Fedora, and root
-    # needs no group. The group only decides the advice.
+    # Whether the user's own libvirt has a VM defined or is running. Asked because connecting to
+    # it starts it, and polling would then keep it up for a user who has no VMs there.
     #
-    # @return [String, nil] that the system-wide VMs are not shown, and what to do about it;
-    #   `nil` when they are
-    def warning
-      return unless session?
+    # @param env [Hash{String => String}] the environment
+    # @return [Boolean]
+    def self.session_vms?(env)
+      config = env['XDG_CONFIG_HOME'].to_s
+      config = File.join(env.fetch('HOME'), '.config') if config.empty?
+      runtime = env['XDG_RUNTIME_DIR'].to_s
+      !Dir.glob('libvirt/qemu/*.xml', base: config).empty? ||
+        (!runtime.empty? && %w[virtqemud-sock libvirt-sock].any? { File.socket?(File.join(runtime, 'libvirt', _1)) })
+    end
 
-      join = "add yourself to the '#{GROUP}' group (sudo usermod -aG #{GROUP} $USER), log out and in, then "
-      "Showing only your own VMs (#{uri}), not the system-wide ones. To see those instead, " \
-        "#{join unless libvirt_group}put uri_default = \"qemu:///system\" into ~/.config/libvirt/libvirt.conf"
+    # @param uri [String] e.g. `qemu:///system`, or an alias from `libvirt.conf`
+    # @return [String] the host of a remote one, else the last part of its path
+    def self.label_of(uri)
+      parsed = URI.parse(uri)
+      parsed.host.to_s.empty? ? File.basename(parsed.path) : parsed.host
     end
   end
 end

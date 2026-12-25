@@ -19,13 +19,17 @@ doc-comment content has crept in.
 - `bin/virtui` constructs everything once and hands objects in as constructor arguments; the
   only global is `$log`. It loads `Config` first, before the `virsh` session and the screen; a
   `Config::Error` is logged fatal and exits 1. The graph, top down: `UI::AppLayout(cache, ballooning)` →
-  `Virt::Ballooning(cache, config.ballooning)` → `Virt::Cache(virt, System::Info)` → `Virt::Virsh(runner,
-  guest_sampler)` → `Virt::GuestSampler(Virt::GuestAgent(runner))` and
+  `Virt::Ballooning(cache, config.ballooning, config.connections)` → `Virt::Cache(fleet, System::Info)` →
+  `Virt::Fleet` → one `Virt::Virsh(runner, guest_sampler, uri)` per `Virt::Connection` → `Virt::GuestSampler(Virt::GuestAgent(runner))` and
   `Virt::VirshSession`.
 - Config flows down as data: `Virt::Ballooning` hands its `Config::Ballooning` to each
   `BallooningVM`, which hands each voter its own trigger (`trigger_at:`). Nothing below
   `bin/virtui` sees the whole `Config`.
-- The backend is a role, not a class: `Virt::Virsh` and `Virt::VMEmulator` answer the same calls
+- `Virt::Fleet` merges the connections into one backend (`D_fleet`). Above it a VM is an opaque id,
+  `system / vt-ubuntu`; below it, the bare name libvirt knows. Only `Fleet` takes an id apart, and
+  `Fleet.split` is what shows the label or finds its config table. A connection that fails loses
+  its own VMs until it answers; the tick fails only when all of them do.
+- The backend is a role, not a class: `Virt::Fleet`, `Virt::Virsh` and `Virt::VMEmulator` answer the same calls
   (`domain_data`, `guest_os`, `guest_swap`, `guest_fs_usage`, `ip_address`, `domain_config`, `set_actual`, the
   power commands), so
   demo mode and most specs run the whole stack over the emulator with nothing faked apart.
@@ -35,9 +39,8 @@ doc-comment content has crept in.
   the word `virsh`, splatted one argument per word — with two implementations: the long-lived
   `Virt::VirshSession` serves `query`, `Virt::VirshSpawn` runs `sync` / `async` as one process
   each, and the session falls back to spawning when its child misbehaves. The parsers take a
-  fixture parameter, so parser specs bypass the runner entirely. No runner names a URI, so
-  virtui shows one libvirt, whichever `virsh` defaults to; `bin/virtui` warns once at start when
-  `Virt::Connection` finds that to be the user's session (`R_libvirt_default_uri`).
+  fixture parameter, so parser specs bypass the runner entirely. Both are
+  given their connection's URI, never left to `virsh`'s default (`R_libvirt_default_uri`).
 - `Virt::Cache` is the one thing the UI reads: thread-safe, an immutable `VMCache` per domain
   plus the host figures from `System::Info`. Every per-domain memo of a backend read (the
   guest-OS lookup, the 30 s guest filesystem usage, the once-per-boot SysRq mask) lives here, on the timer thread's side of the seam, never on `Virsh`.
@@ -129,6 +132,6 @@ both threads — then `Virt::Cache` for the data model everything else reads, th
 - **No ruby-libvirt binding** — every backend call is a `virsh` process or REPL (`D_virsh_cli`).
 - **No agent shipped into the guest, and no `guest-exec`** — the polled guest channel only reads
   (`D_guest_swap_level`, `D_no_force_drain`).
-- **No per-VM `virsh` sessions or circuit breakers** — one child serves the fleet
+- **No per-VM `virsh` sessions or circuit breakers** — one child serves a connection
   (`D_virsh_session`).
 - **No swap drain** — parked swap is left to demand paging (`D_no_force_drain`).

@@ -128,6 +128,14 @@ module Tuile
       assert_equal 38, StyledString.parse(list_rows(window.list)[base]).display_width
     end
 
+    it "shows a VM's connection before its name" do
+      e = Virt::Cache::VMCache.diff(nil, cache.data('BASE'))
+      labelled = e.with(data: e.data.with(info: e.info.with(name: 'session / BASE')))
+      row = window.send(:overview_row, labelled)
+      assert_equal 'session / BASE', row.vm
+      assert_equal '⏹ ?  session / BASE───────────', row.render.call(30).gsub(/\e\[[\d;:]*m/, '')
+    end
+
     context('address inset') do
       def overview(width, address)
         e = Virt::Cache::VMCache.diff(nil, cache.data('Ubuntu'), nil, Virt::GuestOS::UNKNOWN, address)

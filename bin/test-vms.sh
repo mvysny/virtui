@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Creates / destroys the nested vt-* VMs virtui is developed against, on qemu:///system:
+# Creates / destroys the nested vt-* VMs virtui is developed against, on qemu:///system but for one:
 #   vt-ubuntu  Ubuntu 26.04 cloud image, UEFI + Secure Boot, TPM 2.0, virtiofs share ~/vt-share,
 #              a shareable raw disk, a CD-ROM holding the cloud-init seed,
 #              a free-page-reporting balloon (1 of 4 GiB),
@@ -9,7 +9,10 @@
 #              a free-page-reporting balloon (2 of 4 GiB), qemu-guest-agent, memramp;
 #              user dev / password dev plus your key.
 #   vt-bios    legacy BIOS, no OS, no agent; sits at "No bootable device".
-# The base images are downloaded once into the default pool and kept on `down`.
+#   vt-session  the vt-fedora guest (1 of 2 GiB) on your own libvirt, qemu:///session, with user-mode
+#              networking: no address on the host, so no ssh.
+# The base images are downloaded once into the default pool and kept on `down`; vt-session's copy of
+# its base is in ~/.local/share/libvirt/images and goes with it.
 # Touches nothing outside the vt- prefix.
 set -euo pipefail
 export LIBVIRT_DEFAULT_URI=qemu:///system
@@ -175,6 +178,27 @@ up_fedora() {
     --graphics spice --import --noautoconsole
 }
 
+up_session() {
+  local s=(virsh -q -c qemu:///session) dir=${XDG_DATA_HOME:-$HOME/.local/share}/libvirt/images seed
+  "${s[@]}" dominfo vt-session >/dev/null 2>&1 && return
+  mkdir -p "$dir"
+  virsh -q vol-download "$FEDORA_BASE" "$dir/vt-session.qcow2" --pool "$POOL"
+  seed=$(mktemp -d)
+  user_data vt-session > "$seed/user-data"
+  printf 'instance-id: vt-session\nlocal-hostname: vt-session\n' > "$seed/meta-data"
+  xorrisofs -quiet -output "$dir/vt-session-seed.iso" -volid CIDATA -joliet -rock \
+            "$seed/user-data" "$seed/meta-data"
+  rm -rf "$seed"
+  virt-install --connect qemu:///session --name vt-session --osinfo "$(osinfo fedora)" \
+    --memory memory=2048,currentMemory=1024 --vcpus 2 \
+    --disk "$dir/vt-session.qcow2",bus=virtio \
+    --disk "$dir/vt-session-seed.iso",device=cdrom,bus=sata \
+    --memballoon virtio \
+    --channel unix,target.type=virtio,target.name=org.qemu.guest_agent.0 \
+    --network user,model=virtio \
+    --graphics spice --import --noautoconsole
+}
+
 up_bios() {
   defined vt-bios && return
   virsh -q vol-create-as "$POOL" vt-bios.qcow2 64M --format qcow2
@@ -202,6 +226,11 @@ down() {
     virsh -q destroy "$d" 2>/dev/null || true
     virsh -q undefine "$d" --nvram --tpm --remove-all-storage
   done
+  if virsh -q -c qemu:///session dominfo vt-session >/dev/null 2>&1; then
+    virsh -q -c qemu:///session destroy vt-session 2>/dev/null || true
+    virsh -q -c qemu:///session undefine vt-session --nvram --tpm
+    rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/libvirt/images"/vt-session{.qcow2,-seed.iso}
+  fi
   for v in vt-shared.raw vt-seed.iso vt-fedora-seed.iso; do
     virsh -q vol-delete "$v" --pool "$POOL" 2>/dev/null || true
   done
@@ -209,7 +238,7 @@ down() {
 
 case ${1:-} in
   up)   virsh -q net-start default 2>/dev/null || true; ensure_pool; fetch_base; fetch_fedora
-        up_ubuntu; up_fedora; up_bios
+        up_ubuntu; up_fedora; up_bios; up_session
         for d in vt-ubuntu vt-fedora; do
           for _ in {1..60}; do [[ -n $(lease $d) ]] && break; sleep 2; done
           echo "$d: ssh dev@$(lease $d)  (cloud-init needs another minute or two on first boot)"

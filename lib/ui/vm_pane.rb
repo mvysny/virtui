@@ -246,7 +246,7 @@ module UI
       when 'd' then self.show_disk_stat = !show_disk_stat
       when 'v'
         $log.info "Launching viewer for '#{vm}'"
-        Run.async('virt-manager', '--connect', 'qemu:///system', '--show-domain-console', vm)
+        @virt_cache.virt.open_viewer(vm)
       else
         return false
       end
@@ -395,7 +395,7 @@ module UI
     # @return [Row] the overview row
     def overview_row(cache)
       line = "#{format_domain_state(cache.data.state)} #{format_guest_os(cache.guest_os)} " \
-             "#{screen.theme.vm_name(cache.info.name)}"
+             "#{format_name(cache.info.name)}"
       words = tone = nil
       if cache.data.running?
         if cache.data.balloon?
@@ -415,6 +415,14 @@ module UI
       end
       address = cache.ip_address
       Row.new(cache.info.name, ->(width) { header(width, line, address, words:, tone:) })
+    end
+
+    # @param vm [String] the VM's name, with its connection's label if it has one
+    # @return [String] the label dim and the name bright: `system / Ubuntu`
+    def format_name(vm)
+      label, name = Virt::Fleet.split(vm)
+      theme = screen.theme
+      "#{theme.hint(Virt::Fleet.id(label, '')) if label}#{theme.vm_name(name)}"
     end
 
     # A guest │ host row: `caption` then the two cells, each as wide as {#column_width}.

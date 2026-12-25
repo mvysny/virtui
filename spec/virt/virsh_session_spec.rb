@@ -118,6 +118,18 @@ describe Virt::VirshSession do
     assert_equal hostile, Virt::VirshSpawn.new.query('-c', 'test:///default', 'echo', hostile)
   end
 
+  # `virsh -c` would exit at once; the session must be there when libvirtd comes back.
+  it 'outlives a connection it cannot open, and spawns on the same one' do
+    uri = 'qemu+unix:///system?socket=/nonexistent'
+    session = Virt::VirshSession.new(uri: uri)
+    2.times { assert_includes assert_raises(RuntimeError) { session.query('uri') }.message, 'failed to connect' }
+    refute session.degraded?
+    assert_equal 'ok', session.query('echo', 'ok')
+    assert_includes assert_raises(RuntimeError) { session.sync('uri') }.message, "-c #{uri}"
+  ensure
+    session&.close
+  end
+
   it 'degrades to spawning after close, rather than raising' do
     stub = Class.new(Virt::VirshSpawn) do
       def query(_subcommand) = 'FROM-SPAWN'

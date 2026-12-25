@@ -39,7 +39,8 @@ module Virt
     # @param virt_cache [Cache] the runtime cache to read VM data from and act through
     # @param vmid [String] the VM name
     # @param config [Config::Ballooning] the triggers and the floor
-    def initialize(virt_cache, vmid, config: Config::Ballooning.new)
+    # @param enabled [Boolean] whether it starts enabled
+    def initialize(virt_cache, vmid, config: Config::Ballooning.new, enabled: true)
       @virt_cache = virt_cache
       @vmid = vmid
       @min_actual = config.min_actual_gib.GiB
@@ -86,7 +87,7 @@ module Virt
       @last_update_at = nil
 
       # {Boolean} the user can manually disable ballooning for a VM.
-      @enabled = true
+      @enabled = enabled
 
       # {Status} this tick's; the latest one not `:no_new_data`; the latest raise or lower,
       # `nil` before the first; and how long {#standing} keeps that one up.
