@@ -211,13 +211,47 @@ later one trims to its length.
 
 ## R_libvirt_default_uri — which libvirt `virsh` reaches with no `-c`
 
-- As a non-root user with no `~/.config/libvirt/libvirt.conf`, no `LIBVIRT_DEFAULT_URI` and
-  `uri_default` commented out in `/etc/libvirt/libvirt.conf`, `virsh` connects to
-  `qemu:///system`: the client probes `virtqemud-sock`, then `libvirt-sock`.
-  **[verified 2026-10-24, libvirt 12.0, Ubuntu 26.04, strace]**
-- `LIBVIRT_DEBUG=1 virsh uri` still logs `Using config file uri 'qemu:///system'` there.
-  **[verified 2026-10-24]**
-- Whether other distros' builds probe the same way, or land on `qemu:///session`. **[unverified]**
+All for a user with no `LIBVIRT_DEFAULT_URI` and no `uri_default` in `libvirt.conf`; either one
+overrides what follows.
+
+- **Upstream, and Fedora: non-root gets `qemu:///session`, root `qemu:///system`.** With no URI
+  the client goes by `geteuid() > 0` alone and auto-spawns the user's own daemon
+  (`remoteGetURIDaemonInfo`, `src/remote/remote_sockets.c`). **[verified 2026-12-25, source
+  v12.6.0; `virsh uri` and `LIBVIRT_DEBUG=1` on Fedora 45, libvirt 12.6.0]**
+- **The `libvirt` group has no say in it**: a member on Fedora still gets `qemu:///session`, and
+  the system-wide VMs answer the same user under `-c qemu:///system`. **[verified 2026-12-25]**
+- **Ubuntu: everybody gets `qemu:///system`.** Its own patch
+  `lp-2027838-conf-Default-to-qemu-system-libvirt-URI` (2025-08-20, "Forwarded: not-needed") makes
+  that the fallback, so `LIBVIRT_DEBUG=1 virsh uri` logs `Using config file uri 'qemu:///system'`
+  with no such line in any file. A user who may not open that socket gets an error, not the
+  session. **[verified 2026-12-25, Ubuntu 26.04, libvirt 12.0.0-1ubuntu5.7, patch and a non-root
+  `virsh` in a container]** Older releases set `LIBVIRT_DEFAULT_URI` from the user's profile
+  instead. **[docs, the package's changelog]**
+- Debian and other distros, which may or may not carry a patch like it. **[unverified]**
+
+## R_libvirt_polkit_prompt — what `virsh -c qemu:///system` does for a user outside the `libvirt` group
+
+All on Fedora 45, libvirt 12.6.0, polkit 127, over ssh: a user in `wheel` but not in `libvirt`,
+beside one in `libvirt`. **[verified 2026-12-25, vt-fedora]**
+
+- The socket is open to everybody (`srw-rw-rw-`); polkit decides. `50-libvirt.rules` lets the
+  `libvirt` group in without a question, and everybody else gets `auth_admin_keep`.
+- **The outsider is asked for a password on the terminal, even when `virsh` has pipes for stdio and
+  a process group of its own**, as `Virt::VirshSession` starts it: `virsh` runs `pkttyagent`, which
+  opens the controlling terminal itself. Its background process group then stops it there
+  (state `T`), and `virsh` waits, with nothing on stdout or stderr.
+- **`--no-pkttyagent` does not prevent it.** It skips the agent up front, but when polkit answers
+  "no agent" `virshConnect` starts one anyway (`tools/virsh.c`).
+- The group member gets `qemu:///system` with no question.
+- With no login session at all (a container), the outsider gets `error: authentication unavailable`
+  and a piped `virsh -c` exits instead of showing its prompt.
+- On a desktop the session's own polkit agent would presumably show a dialog instead.
+  **[unverified]**
+- On a session connection `nwfilter-list` fails with `connection not open`, `net-list` is empty,
+  `domstats` has the balloon figures, `pool-list` works, and `domifaddr` is empty for a VM with
+  user-mode networking. **[verified 2026-12-25, dev box]**
+- `domstats` for a fleet costs about 5 ms wall and 0.3 ms client CPU on either connection.
+  **[verified 2026-12-25, 200 calls in one `virsh`]**
 
 ## R_linux_swap — how the Linux guest kernel treats swapped pages
 

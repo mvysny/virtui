@@ -25,9 +25,11 @@ the decision of how much memory to move. Requires Ruby 3.3+; tested on Linux onl
   a VM's free page reporting and a disk's `discard=unmap` through its `virt-xml`.
 - To give your user control over virtual machines, add your user to `libvirt` group:
   `sudo usermod -aG libvirt $USER` and log out/log in.
-- virtui manages the VMs plain `virsh` sees: it passes no `-c`. Check with `virsh uri`, which
-  should print `qemu:///system`. If it prints `qemu:///session` instead, your system VMs are
-  invisible. Put `uri_default = "qemu:///system"` into `~/.config/libvirt/libvirt.conf`.
+- virtui manages the VMs plain `virsh` sees: it passes no `-c`. Check with `virsh uri`. Ubuntu's
+  prints `qemu:///system`, the system-wide VMs. Fedora's prints `qemu:///session`, only your own
+  VMs, even if you are in the `libvirt` group, and virtui then warns in its log pane. To see
+  the system-wide VMs instead, put `uri_default = "qemu:///system"` into
+  `~/.config/libvirt/libvirt.conf`. virtui can't show both at once yet.
   To manage another host, run virtui there, over ssh.
 - Virt-Manager provides a nice UI which sets up VMs and provides a local fast VM viewer: install `sudo apt install virt-manager`
 

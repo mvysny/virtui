@@ -69,6 +69,10 @@ screen.content = layout
 # keeps it current (tuile design/decisions.md `D-status-bar`).
 screen.on_focus_changed { layout.refresh_status }
 layout.vms.focus
+# After the layout, which is what routes $log into the log pane: any earlier and the screen
+# paints over it. Said at all because a missing VM otherwise looks like virtui's fault.
+hidden_vms = Virt::Connection.read(runner).warning if runner
+$log.warn(hidden_vms) if hidden_vms
 
 # 2s: fast enough that ballooning can ramp a VM up before it starts swapping. Polling
 # harder buys nothing — libvirt refreshes guest balloon data only every ~5s anyway

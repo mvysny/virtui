@@ -2957,6 +2957,49 @@ module Virt
     def toggle_enable: (String vm_name) -> void
   end
 
+  # Which libvirt `virsh` reached, and whether that leaves the host's system-wide VMs out.
+  # libvirt keeps those (`qemu:///system`) apart from each user's own (`qemu:///session`), and
+  # one connection sees one of the two; which one plain `virsh` picks depends on the distro
+  # (design/research.md R_libvirt_default_uri).
+  # 
+  #   Connection.read(runner).warning   # => "Showing only your own VMs (qemu:///session), …"
+  # 
+  # @!attribute [r] uri
+  #   @return [String] the connection's URI, e.g. `qemu:///system`
+  # @!attribute [r] libvirt_group
+  #   @return [Boolean] whether this process runs with the `libvirt` group, which lets a user
+  #     manage the system-wide VMs
+  class Connection < Data
+    GROUP: String
+
+    # _@param_ `runner` — transport to ask through
+    def self.read: ((VirshSpawn | VirshSession) runner) -> Connection
+
+    # The process's own groups, not `/etc/group`'s: a `usermod` counts only from the next login.
+    # 
+    # _@param_ `name` — the group; the specs pass their own
+    # 
+    # _@return_ — whether this process runs with it; `false` when the host has no such group
+    def self.libvirt_group?: (?String name) -> bool
+
+    # _@return_ — whether this is a user's own libvirt rather than the system-wide one
+    def session?: () -> bool
+
+    # Goes by the URI, not by the group: a member still gets the session one on Fedora, and root
+    # needs no group. The group only decides the advice.
+    # 
+    # _@return_ — that the system-wide VMs are not shown, and what to do about it;
+    # `nil` when they are
+    def warning: () -> String?
+
+    # _@return_ — the connection's URI, e.g. `qemu:///system`
+    attr_reader uri: String
+
+    # _@return_ — whether this process runs with the `libvirt` group, which lets a user
+    # manage the system-wide VMs
+    attr_reader libvirt_group: bool
+  end
+
   # A point-in-time snapshot of one VM: its static {DomainInfo} plus the runtime state and
   # metrics sampled at {#sampled_at}.
   # 

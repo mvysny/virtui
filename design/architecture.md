@@ -35,7 +35,9 @@ doc-comment content has crept in.
   the word `virsh`, splatted one argument per word — with two implementations: the long-lived
   `Virt::VirshSession` serves `query`, `Virt::VirshSpawn` runs `sync` / `async` as one process
   each, and the session falls back to spawning when its child misbehaves. The parsers take a
-  fixture parameter, so parser specs bypass the runner entirely.
+  fixture parameter, so parser specs bypass the runner entirely. No runner names a URI, so
+  virtui shows one libvirt, whichever `virsh` defaults to; `bin/virtui` warns once at start when
+  `Virt::Connection` finds that to be the user's session (`R_libvirt_default_uri`).
 - `Virt::Cache` is the one thing the UI reads: thread-safe, an immutable `VMCache` per domain
   plus the host figures from `System::Info`. Every per-domain memo of a backend read (the
   guest-OS lookup, the 30 s guest filesystem usage, the once-per-boot SysRq mask) lives here, on the timer thread's side of the seam, never on `Virsh`.
