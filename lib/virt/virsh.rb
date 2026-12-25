@@ -12,14 +12,13 @@ module Virt
   # persistent child, {VirshSpawn} for a process per command), so this class holds nothing
   # but parsing:
   #
-  #   # what the app builds:
-  #   Virsh.new(runner: session, guest_sampler: GuestSampler.new(agent: GuestAgent.new(runner: session)))
+  #   Virsh.connect('qemu:///system')             # what the app builds, one per connection
   #   Virsh.new(runner: VirshSpawn.new)           # a process per command
   #   Virsh.new                                   # ditto, and the parser-spec default
   #
   # The constructor default stays {VirshSpawn} even though the app runs a session: a
   # default that spawns a persistent child would leave one behind for every `Virsh.new`
-  # that is never closed, which is most of the specs. `bin/virtui` picks the transport.
+  # that is never closed, which is most of the specs. {.connect} picks the transport.
   #
   # Stateless apart from the runner; the read methods accept fixture parameters for
   # testing, which bypass the runner entirely.
@@ -39,20 +38,44 @@ module Virt
     # @return [Regexp]
     OSINFO_ID = /<os\s+id="([^"]*)"/
 
+    # A client of one libvirt that reads through a long-lived `virsh` child, ~78x less CPU per
+    # read than a process per command (design/decisions.md D_virsh_session); the child degrades to
+    # spawning by itself if it misbehaves. {#close} it. For a process per command use
+    # {VirshSpawn} here and drop the sampler with it: the guest swap level is three
+    # `qemu-agent-command`s per running VM per tick, and it is the spawns that make those
+    # unaffordable (D_guest_swap_level).
+    #
+    # @param uri [String] the libvirt connection, e.g. `qemu:///session`
+    # @return [Virsh] connected at its first read, not here
+    # @raise [VirshSession::TransportError] if `virsh` does not start
+    def self.connect(uri)
+      runner = VirshSession.new(uri: uri)
+      new(runner: runner, guest_sampler: GuestSampler.new(agent: GuestAgent.new(runner: runner)), uri: uri)
+    end
+
     # @param runner [VirshSpawn, VirshSession] transport for every `virsh` invocation
     # @param guest_sampler [GuestSampler, nil] the channel {#guest_swap} and {#guest_fs_usage}
     #   read through, or `nil` for a backend that reports neither
-    def initialize(runner: VirshSpawn.new, guest_sampler: nil)
+    # @param uri [String, nil] the connection `runner` is on, for the commands that do not go
+    #   through it; `nil` for each tool's own default
+    def initialize(runner: VirshSpawn.new, guest_sampler: nil, uri: nil)
       @runner = runner
       @guest_sampler = guest_sampler
+      # Array<String>: what `virt-xml` and `virt-manager` take to work on the same libvirt.
+      @connect = uri ? ['--connect', uri] : []
       # Spawned, for the reason {#domain_config} is: {#guest_storage} runs behind a progress dialog.
-      @spawned_agent = GuestAgent.new(runner: VirshSpawn.new)
-      @root_grow = GuestRootGrow.new(runner: VirshSpawn.new, agent: @spawned_agent)
+      spawn = VirshSpawn.new(uri: uri)
+      @spawned_agent = GuestAgent.new(runner: spawn)
+      @root_grow = GuestRootGrow.new(runner: spawn, agent: @spawned_agent)
       @sysrq = MagicSysRq.new(runner: @runner)
     end
 
     # @return [VirshSpawn, VirshSession] the transport in use
     attr_reader :runner
+
+    # Ends the transport, and the child it may hold.
+    # @return [void]
+    def close = @runner.close
 
     # The guest's own view of how full its swap device is.
     #
@@ -226,7 +249,7 @@ module Virt
       inactive = domain_config(domain_name, inactive: true)
       network = host_network(domain_name, running: live.running)
       guest = guest_or_reason(domain_name) if Health.ask_guest?(live)
-      Health.assess(live, inactive, guest, network: network,
+      Health.assess(live, inactive, guest, network: network, virt_xml: ['virt-xml', *@connect].join(' '),
                                            read_file: ->(path) { @spawned_agent.read_file(domain_name, path) },
                                            file_exist: ->(path) { @spawned_agent.exist?(domain_name, path) })
     end
@@ -250,8 +273,10 @@ module Virt
         ports: bridges.to_h { |bridge| [bridge, Dir.exist?(brif = "/sys/class/net/#{bridge}/brif") ? Dir.children(brif) : []] },
         neighbours: HostNetwork.neighbours(File.read('/proc/net/arp'), bridges),
         leases: running ? HostNetwork.leases(@runner.sync('domifaddr', domain_name, '--source', 'lease')) : {},
-        # `nwfilter-list` rows are a UUID and a name.
-        clean_traffic: @runner.sync('nwfilter-list').lines.any? { _1.split[1] == CleanTraffic::FILTER },
+        # `nwfilter-list` rows are a UUID and a name. A user's own libvirt refuses the command, and
+        # has no networks a VM could need the filter on (design/research.md R_libvirt_session).
+        clean_traffic: !networks.empty? &&
+                       @runner.sync('nwfilter-list').lines.any? { _1.split[1] == CleanTraffic::FILTER },
         bridge_helper: BridgeHelper.read
       )
     end
@@ -311,7 +336,7 @@ module Virt
     # @return [void]
     # @raise [RuntimeError] if `virt-xml` is missing or fails, e.g. on a VM with no balloon
     def enable_free_page_reporting(domain_name)
-      Run.sync('virt-xml', domain_name, '--edit', '--memballoon', 'freePageReporting=on')
+      Run.sync('virt-xml', *@connect, domain_name, '--edit', '--memballoon', 'freePageReporting=on')
       $log.info "#{domain_name}: free page reporting on, from its next power-on"
     end
 
@@ -325,7 +350,7 @@ module Virt
     # @return [void]
     # @raise [RuntimeError] if `virt-xml` is missing or fails, e.g. on a target the VM lacks
     def enable_discard(domain_name, target)
-      Run.sync('virt-xml', domain_name, '--edit', "target=#{target}", '--disk', 'discard=unmap')
+      Run.sync('virt-xml', *@connect, domain_name, '--edit', "target=#{target}", '--disk', 'discard=unmap')
       $log.info "#{domain_name}: #{target} passes discards to its image, from its next power-on"
     end
 
@@ -338,11 +363,13 @@ module Virt
 
     # The storage-pool volume behind a disk image, found by its path.
     #
-    #   virsh.volume('/var/lib/libvirt/images/vt-ubuntu.qcow2').pool   # => "default"
+    #   virsh.volume('vt-ubuntu', '/var/lib/libvirt/images/vt-ubuntu.qcow2').pool   # => "default"
     #
     # Three spawned reads, like {#domain_config}. Works though the user cannot read the pool's
     # directory: libvirtd looks the path up.
     #
+    # @param _domain_name [String] the VM whose disk it is; libvirt goes by the path alone, but
+    #   {Fleet} needs it to pick the connection
     # @param path [String] the image, as `<disk><source file=>` names it
     # @param vol_pool [String, nil] canned `vol-pool` output for testing; runs the real
     #   command when `nil`
@@ -350,7 +377,7 @@ module Virt
     # @param pool_info [String, nil] canned `pool-info --bytes` output, likewise
     # @return [Volume, nil] `nil` if the image is in no storage pool
     # @raise [RuntimeError] if `virsh` fails otherwise, or prints a field it does not document
-    def volume(path, vol_pool = nil, vol_info = nil, pool_info = nil)
+    def volume(_domain_name, path, vol_pool = nil, vol_info = nil, pool_info = nil)
       pool = (vol_pool || pool_of(path) || return).strip
       vol = fields(vol_info || @runner.sync('vol-info', '--bytes', path))
       pool_fields = fields(pool_info || @runner.sync('pool-info', '--bytes', pool))
@@ -365,13 +392,14 @@ module Virt
     # lock, so `qemu-img` cannot open it — and that covers a VM started after the caller
     # checked its state.
     #
+    # @param domain_name [String] the VM whose disk it is
     # @param path [String] the image (see {#volume})
     # @param capacity [Integer] the new size the guest will see, in bytes
     # @return [void]
     # @raise [RuntimeError] if `virsh vol-resize` fails
-    def resize_volume(path, capacity)
+    def resize_volume(domain_name, path, capacity)
       @runner.sync('vol-resize', path, capacity.to_s)
-      $log.info "#{path}: resized to #{format_byte_size(capacity)}"
+      $log.info "#{domain_name}: #{path} resized to #{format_byte_size(capacity)}"
     end
 
     # How a running guest's root filesystem would grow into the free space after it, checked
@@ -448,11 +476,12 @@ module Virt
                                      values['balloon.maximum'].to_i.KiB)
         cpu_time = values['cpu.time'].to_i / 1_000_000
         mem_stat = nil
-        if values.include?('balloon.rss') && values.include?('balloon.last-update')
+        # A VM with no balloon device has `balloon.rss` alone: what it costs the host is still known.
+        if values.include?('balloon.rss')
           mem_unused = values['balloon.unused']&.to_i&.KiB
           mem_usable = values['balloon.usable']&.to_i&.KiB
           mem_available = values['balloon.available']&.to_i&.KiB
-          last_updated = values['balloon.last-update'].to_i
+          last_updated = values['balloon.last-update']&.to_i
 
           mem_stat = MemoryStat.new(mem_current, mem_unused, mem_available, mem_usable,
                                     values['balloon.disk_caches']&.to_i&.KiB,
@@ -642,6 +671,14 @@ module Virt
     # @return [void]
     def force_off(domain_name)
       @runner.sync('destroy', domain_name)
+    end
+
+    # Opens the VM's console in `virt-manager`, a window of its own.
+    #
+    # @param domain_name [String] VM name
+    # @return [Thread] the thread running the command; a failure is logged
+    def open_viewer(domain_name)
+      Run.async('virt-manager', *@connect, '--show-domain-console', domain_name)
     end
 
     # Powers the VM off through magic SysRq S, U, O: softer than {#force_off}, and it works

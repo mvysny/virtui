@@ -79,7 +79,7 @@ module Tuile
       UI::HealthDialog.new(virt, 'BASE', health).open
       Testing.click(Testing.get(Component::Button))
       confirm = overlay_of(Component::ConfirmDialog)
-      assert_includes confirm.message, "virt-xml 'BASE' --edit --memballoon freePageReporting=on"
+      assert_includes confirm.message, "virt-xml --edit --memballoon freePageReporting=on on 'BASE'"
       Screen.instance.key(Keys::ENTER) # the focused Turn on button
       done = wait_for('the result') { overlay_of(Component::ConfirmDialog) { _1 != confirm } }
       assert_equal "Free page reporting is on for 'BASE'", done.caption.to_s
@@ -93,7 +93,7 @@ module Tuile
       UI::HealthDialog.new(virt, 'win11', health).open
       Testing.click(Testing.get(Component::Button))
       confirm = overlay_of(Component::ConfirmDialog)
-      assert_includes confirm.message, "virt-xml 'win11' --edit target=vda --disk discard=unmap"
+      assert_includes confirm.message, "virt-xml --edit target=vda --disk discard=unmap on 'win11'"
       Screen.instance.key(Keys::ENTER) # the focused Pass button
       done = wait_for('the result') { overlay_of(Component::ConfirmDialog) { _1 != confirm } }
       assert_equal "vda of 'win11' passes discards to its image", done.caption.to_s

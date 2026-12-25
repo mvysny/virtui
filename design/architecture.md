@@ -19,13 +19,18 @@ doc-comment content has crept in.
 - `bin/virtui` constructs everything once and hands objects in as constructor arguments; the
   only global is `$log`. It loads `Config` first, before the `virsh` session and the screen; a
   `Config::Error` is logged fatal and exits 1. The graph, top down: `UI::AppLayout(cache, ballooning)` →
-  `Virt::Ballooning(cache, config.ballooning)` → `Virt::Cache(virt, System::Info)` → `Virt::Virsh(runner,
-  guest_sampler)` → `Virt::GuestSampler(Virt::GuestAgent(runner))` and
+  `Virt::Ballooning(cache, config.ballooning, config.connections)` → `Virt::Cache(fleet, System::Info)` →
+  `Virt::Fleet` → one `Virt::Virsh(runner, guest_sampler, uri)` per `Virt::Connection` → `Virt::GuestSampler(Virt::GuestAgent(runner))` and
   `Virt::VirshSession`.
 - Config flows down as data: `Virt::Ballooning` hands its `Config::Ballooning` to each
   `BallooningVM`, which hands each voter its own trigger (`trigger_at:`). Nothing below
   `bin/virtui` sees the whole `Config`.
-- The backend is a role, not a class: `Virt::Virsh` and `Virt::VMEmulator` answer the same calls
+- `Virt::Fleet` merges the connections into one backend (`D_fleet`). Above it a VM is an opaque id,
+  `system / vt-ubuntu`; below it, the bare name libvirt knows. Only `Fleet` takes an id apart, and
+  `Fleet.split` is what shows the label or finds its config table. A connection that fails loses
+  its own VMs until it answers; the tick fails only when all of them do. Each connection's polled
+  reads go through its `Fleet::Lane`, which gives up on one that hangs.
+- The backend is a role, not a class: `Virt::Fleet`, `Virt::Virsh` and `Virt::VMEmulator` answer the same calls
   (`domain_data`, `guest_os`, `guest_swap`, `guest_fs_usage`, `ip_address`, `domain_config`, `set_actual`, the
   power commands), so
   demo mode and most specs run the whole stack over the emulator with nothing faked apart.
@@ -35,7 +40,8 @@ doc-comment content has crept in.
   the word `virsh`, splatted one argument per word — with two implementations: the long-lived
   `Virt::VirshSession` serves `query`, `Virt::VirshSpawn` runs `sync` / `async` as one process
   each, and the session falls back to spawning when its child misbehaves. The parsers take a
-  fixture parameter, so parser specs bypass the runner entirely.
+  fixture parameter, so parser specs bypass the runner entirely. Both are
+  given their connection's URI, never left to `virsh`'s default (`R_libvirt_default_uri`).
 - `Virt::Cache` is the one thing the UI reads: thread-safe, an immutable `VMCache` per domain
   plus the host figures from `System::Info`. Every per-domain memo of a backend read (the
   guest-OS lookup, the 30 s guest filesystem usage, the once-per-boot SysRq mask) lives here, on the timer thread's side of the seam, never on `Virsh`.
@@ -50,7 +56,9 @@ Two long-lived threads and one hand-off, plus short-lived workers. The **timer t
 the guest-OS lookup for a domain not seen before, one swap-level read per running Linux guest
 (three `qemu-agent-command` RPCs into a guest that may be sick), a filesystem read per running
 guest every 30 s, then the host's `/proc` and
-`df`; it arms guest mem-stat collection through `Run.async` on every not-running → running
+`df`. The backend reads run one at a time on a short-lived worker of the connection's `Fleet::Lane`,
+which the timer thread waits for up to 8 s, so a libvirt that hangs does not take the thread with it.
+It arms guest mem-stat collection through `Run.async` on every not-running → running
 transition. When the cache is rebuilt it submits one block to tuile's `screen.event_queue`. The
 **UI thread** (tuile's event loop) runs that block — `Virt::Ballooning#update`, then
 `UI::AppLayout#update_data` — and every keypress. Keys reach the backend too, for the power
@@ -80,6 +88,7 @@ deadline; all others are UI-thread-confined).
    --filesystem`); otherwise the last read is carried over.
    If running, `Virsh#ip_address` → `virsh domifaddr --source lease`, then `--source arp` if
    the lease table is empty.
+   One of these that fails is logged and blanks that VM's figures for the tick.
    `VMCache.diff` derives CPU usage, swap-out rate and balloon-data age from the previous entry.
 4. `System::Info` reads host memory and CPU, and `df` for every qcow2 file the fleet uses.
 5. `screen.event_queue.submit { ballooning.update; layout.update_data }` — the hand-off.
@@ -127,6 +136,6 @@ both threads — then `Virt::Cache` for the data model everything else reads, th
 - **No ruby-libvirt binding** — every backend call is a `virsh` process or REPL (`D_virsh_cli`).
 - **No agent shipped into the guest, and no `guest-exec`** — the polled guest channel only reads
   (`D_guest_swap_level`, `D_no_force_drain`).
-- **No per-VM `virsh` sessions or circuit breakers** — one child serves the fleet
+- **No per-VM `virsh` sessions or circuit breakers** — one child serves a connection
   (`D_virsh_session`).
 - **No swap drain** — parked swap is left to demand paging (`D_no_force_drain`).

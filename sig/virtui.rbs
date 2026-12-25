@@ -291,6 +291,8 @@ module UI
     # Rebuilds every VM's rows (overview + guest/host CPU, RAM and disk bars) from the
     # current cache data, and recomputes the allowed cursor positions. The rows lay
     # themselves out at paint time, so a resize needs no call here.
+    # 
+    # The cursor stays on its VM, whatever rows come and go above it: the next key acts on that VM.
     def update: () -> void
 
     # Handles a key press: `/` opens search; `p`/`v`/`m`/`d`/`i`/`M` act on the VM under the
@@ -375,6 +377,11 @@ module UI
     # 
     # _@return_ — the overview row
     def overview_row: (Virt::Cache::VMCache cache) -> Row
+
+    # _@param_ `vm` — the VM's name, with its connection's label if it has one
+    # 
+    # _@return_ — the label dim and the name bright: `system / Ubuntu`
+    def format_name: (String vm) -> String
 
     # A guest │ host row: `caption` then the two cells, each as wide as {#column_width}.
     # 
@@ -626,7 +633,7 @@ module UI
     # 
     #   PowerPickerDialog.new(virt_cache, 'vt-ubuntu').open
     # 
-    #   ┌Power─────────────────────────────────────────┐
+    #   ┌Power: vt-ubuntu──────────────────────────────┐
     #   │s Start (VM not stopped)                      │
     #   │o shut dOwn gracefully                        │
     #   │u sync, remoUnt ro, power off (SysRq)         │
@@ -664,7 +671,7 @@ module UI
     # 
     #   MemoryPickerDialog.new(virt_cache, ballooning, 'vt-ubuntu').open
     # 
-    #   ┌Memory──────────────────────────────────┐
+    #   ┌Memory: vt-ubuntu───────────────────────┐
     #   │b toggle autoBallooning                 │
     #   │m Max memory & disable autoballooning   │
     #   └────────────────────────────────────────┘
@@ -690,7 +697,7 @@ module UI
     # 
     #   MaintenancePickerDialog.new(virt_cache, 'vt-ubuntu').open
     # 
-    #   ┌Maintenance──────────────────────────────────────────┐
+    #   ┌Maintenance: vt-ubuntu───────────────────────────────┐
     #   │r Resize disk image… (shut the VM down first)        │
     #   │g Grow root filesystem…                              │
     #   │h Health check… (full scan: VM running)              │
@@ -1369,11 +1376,14 @@ module UI
     # _@param_ `guest` — the guest's view of its disks; a `String` says why the guest could not tell, `nil` means it was not asked
     # 
     # _@param_ `autostart` — whether libvirt starts the VM with the host
+    # 
+    # _@param_ `vm` — the name virtui shows the VM under
     def initialize: (
                       Virt::DomainConfig config,
                       ?::Array[Virt::DiskStat] disk_stats,
                       ?(Virt::GuestStorage | String)? guest,
-                      ?autostart: bool
+                      ?autostart: bool,
+                      ?vm: String
                     ) -> void
 
     # The whole `i` flow: reads the VM's definition behind a progress dialog, fresh on every
@@ -1488,7 +1498,7 @@ module UI
   # runs on — opts out; the progress dialog then ignores ESC and `q`, and the work's {Cancellation} is
   # never canceled:
   # 
-  #   BackgroundTask.new('Resizing vda', cancelable: false) { virt.resize_volume(path, size) }
+  #   BackgroundTask.new('Resizing vda', cancelable: false) { virt.resize_volume(vm, path, size) }
   # 
   # The work owns its own timeouts. Nothing here kills the thread: `Thread#kill` mid-`Open3`
   # orphans the child process.
@@ -1829,6 +1839,17 @@ module Virt
     # if the image isn't found on any tracked disk
     def host_disk_usage: (DiskStat disk_stat) -> ResourceUsage?
 
+    # One VM's new entry: its snapshot plus the reads made per VM. One of those that fails, as when
+    # the VM stopped since the snapshot, is logged and blanks what was not read yet; the snapshot
+    # stands, and so does every other VM's tick.
+    # 
+    # _@param_ `domain` — VM name
+    # 
+    # _@param_ `data` — this tick's snapshot
+    # 
+    # _@param_ `previous` — the last tick's entry
+    def vm_cache: (String domain, DomainData data, VMCache? previous) -> VMCache
+
     # A running guest's filesystem usage: the last good read while it is fresh, else a new one.
     # 
     # _@param_ `domain` — VM name; must be running
@@ -1958,7 +1979,7 @@ module Virt
       # CPU usage normalized to the guest's own core count, so 100% means every guest core
       # is fully utilized (unlike the per-core {#cpu_usage}).
       # 
-      # _@return_ — guest CPU usage, `0..100%`
+      # _@return_ — guest CPU usage, `0..100%`; 0 for a VM whose driver reports no CPUs
       def guest_cpu_usage: () -> Float
 
       # Whether the guest memory data is too old to trust (≥ 12s).
@@ -2026,6 +2047,96 @@ module Virt
     end
   end
 
+  # The VMs of several libvirt connections as one backend, answering what {Virsh} answers. Every
+  # VM is known by its connection's label and its name, since two connections may each have a VM of
+  # the same name:
+  # 
+  #   fleet = Fleet.new('system' => Virsh.connect('qemu:///system'), 'session' => Virsh.connect('qemu:///session'))
+  #   fleet.domain_data.keys             # => ["system / vt-ubuntu", "session / horda-gateway"]
+  #   fleet.start('session / horda-gateway')
+  # 
+  # Everything above ({Cache}, {Ballooning}, the UI) treats that id as an opaque name; only this
+  # class takes it apart, and hands a connection the bare name libvirt knows. The label is there
+  # even with one connection, or a VM of the same name appearing later would rename the first one
+  # under an open menu. See design/decisions.md D_fleet.
+  # 
+  # As thread-safe as the {Virsh}es in it, except {#domain_data} and the {POLLED} calls: those are
+  # the timer thread's.
+  class Fleet
+    SEPARATOR: String
+    ROUTED: ::Array[Symbol]
+    POLLED: ::Array[Symbol]
+
+    # _@param_ `label` — a connection's label; holds no `/`
+    # 
+    # _@param_ `name` — the VM's name in libvirt
+    # 
+    # _@return_ — the VM's id, e.g. `system / vt-ubuntu`
+    def self.id: (String label, String name) -> String
+
+    # _@param_ `id` — a VM's id; a bare name, as {VMEmulator} has, is one with no label
+    # 
+    # _@return_ — the label and the name
+    def self.split: (String id) -> ([String, String] | [NilClass, String])
+
+    # _@param_ `backends` — by label, in the order they are polled
+    # 
+    # _@param_ `deadline` — seconds one polled read may take (see {Lane})
+    def initialize: (::Hash[String, Virsh] backends, ?Float deadline) -> void
+
+    # Every connection's VMs. One that fails or hangs is logged, once per outage, and its VMs are
+    # left out until it answers again, so that it does not take the others down with it.
+    # 
+    # _@return_ — by VM id, which is also its {DomainInfo#name}
+    def domain_data: () -> ::Hash[String, DomainData]
+
+    # The host's CPU topology, from the first connection that answers: they are all this host's.
+    def hostinfo: () -> CpuInfo
+
+    # _@return_ — see {Virsh#virt_xml_available?}
+    def virt_xml_available?: () -> bool
+
+    def close: () -> void
+
+    # _@param_ `label`
+    # 
+    # _@param_ `name`
+    # 
+    # _@param_ `data`
+    # 
+    # _@return_ — the VM's id, and its data renamed to it
+    def labelled: (String label, String name, DomainData data) -> [String, DomainData]
+
+    # Runs one connection's polled reads, giving up on one that hangs:
+    # 
+    #   lane = Lane.new
+    #   lane.run { virsh.domain_data }   # the block's answer, or its exception
+    #   lane.run { virsh.domain_data }   # raises after 8s if libvirt accepted and never replied…
+    #   lane.run { virsh.domain_data }   # …and at once from then on, until that read has ended
+    #   lane.close
+    # 
+    # A read given up on is left running, its answer dropped: one stuck `virsh` per outage rather
+    # than one per tick. See design/decisions.md D_fleet.
+    # 
+    # == Thread-safety
+    # 
+    # Reads never overlap, so what they touch needs no lock ({GuestSampler}). {#run} is for one
+    # thread, the one that polls; {#close} may come from another.
+    class Lane
+      DEADLINE_SECONDS: Float
+
+      # _@param_ `deadline` — seconds a read may take; lowered by the specs, which hang one
+      def initialize: (?deadline: Float) -> void
+
+      # _@return_ — the block's answer
+      def run: () ?{ () -> Object } -> Object
+
+      # Stops a read still running, which would otherwise hold its {VirshSession}'s mutex and
+      # block that one's {VirshSession#close}.
+      def close: () -> void
+    end
+  end
+
   # A libvirt client that drives libvirt by shelling out to the `virsh` CLI (parsing its
   # text output). Install it with `sudo apt install libvirt-clients`.
   # 
@@ -2035,14 +2146,13 @@ module Virt
   # persistent child, {VirshSpawn} for a process per command), so this class holds nothing
   # but parsing:
   # 
-  #   # what the app builds:
-  #   Virsh.new(runner: session, guest_sampler: GuestSampler.new(agent: GuestAgent.new(runner: session)))
+  #   Virsh.connect('qemu:///system')             # what the app builds, one per connection
   #   Virsh.new(runner: VirshSpawn.new)           # a process per command
   #   Virsh.new                                   # ditto, and the parser-spec default
   # 
   # The constructor default stays {VirshSpawn} even though the app runs a session: a
   # default that spawns a persistent child would leave one behind for every `Virsh.new`
-  # that is never closed, which is most of the specs. `bin/virtui` picks the transport.
+  # that is never closed, which is most of the specs. {.connect} picks the transport.
   # 
   # Stateless apart from the runner; the read methods accept fixture parameters for
   # testing, which bypass the runner entirely.
@@ -2050,10 +2160,27 @@ module Virt
     LIBOSINFO_URI: String
     OSINFO_ID: Regexp
 
+    # A client of one libvirt that reads through a long-lived `virsh` child, ~78x less CPU per
+    # read than a process per command (design/decisions.md D_virsh_session); the child degrades to
+    # spawning by itself if it misbehaves. {#close} it. For a process per command use
+    # {VirshSpawn} here and drop the sampler with it: the guest swap level is three
+    # `qemu-agent-command`s per running VM per tick, and it is the spawns that make those
+    # unaffordable (D_guest_swap_level).
+    # 
+    # _@param_ `uri` — the libvirt connection, e.g. `qemu:///session`
+    # 
+    # _@return_ — connected at its first read, not here
+    def self.connect: (String uri) -> Virsh
+
     # _@param_ `runner` — transport for every `virsh` invocation
     # 
     # _@param_ `guest_sampler` — the channel {#guest_swap} and {#guest_fs_usage} read through, or `nil` for a backend that reports neither
-    def initialize: (?runner: (VirshSpawn | VirshSession), ?guest_sampler: GuestSampler?) -> void
+    # 
+    # _@param_ `uri` — the connection `runner` is on, for the commands that do not go through it; `nil` for each tool's own default
+    def initialize: (?runner: (VirshSpawn | VirshSession), ?guest_sampler: GuestSampler?, ?uri: String?) -> void
+
+    # Ends the transport, and the child it may hold.
+    def close: () -> void
 
     # The guest's own view of how full its swap device is.
     # 
@@ -2239,10 +2366,12 @@ module Virt
 
     # The storage-pool volume behind a disk image, found by its path.
     # 
-    #   virsh.volume('/var/lib/libvirt/images/vt-ubuntu.qcow2').pool   # => "default"
+    #   virsh.volume('vt-ubuntu', '/var/lib/libvirt/images/vt-ubuntu.qcow2').pool   # => "default"
     # 
     # Three spawned reads, like {#domain_config}. Works though the user cannot read the pool's
     # directory: libvirtd looks the path up.
+    # 
+    # _@param_ `_domain_name` — the VM whose disk it is; libvirt goes by the path alone, but {Fleet} needs it to pick the connection
     # 
     # _@param_ `path` — the image, as `<disk><source file=>` names it
     # 
@@ -2254,6 +2383,7 @@ module Virt
     # 
     # _@return_ — `nil` if the image is in no storage pool
     def volume: (
+                  String _domain_name,
                   String path,
                   ?String? vol_pool,
                   ?String? vol_info,
@@ -2267,10 +2397,12 @@ module Virt
     # lock, so `qemu-img` cannot open it — and that covers a VM started after the caller
     # checked its state.
     # 
+    # _@param_ `domain_name` — the VM whose disk it is
+    # 
     # _@param_ `path` — the image (see {#volume})
     # 
     # _@param_ `capacity` — the new size the guest will see, in bytes
-    def resize_volume: (String path, Integer capacity) -> void
+    def resize_volume: (String domain_name, String path, Integer capacity) -> void
 
     # How a running guest's root filesystem would grow into the free space after it, checked
     # against the guest's layout and its agent (see {GuestRootGrow}).
@@ -2420,6 +2552,13 @@ module Virt
     # _@param_ `domain_name` — VM name
     def force_off: (String domain_name) -> void
 
+    # Opens the VM's console in `virt-manager`, a window of its own.
+    # 
+    # _@param_ `domain_name` — VM name
+    # 
+    # _@return_ — the thread running the command; a failure is logged
+    def open_viewer: (String domain_name) -> Thread
+
     # Powers the VM off through magic SysRq S, U, O: softer than {#force_off}, and it works
     # where {#shutdown} hangs (see {MagicSysRq}). Blocks for ~6–16 s.
     # 
@@ -2473,13 +2612,16 @@ module Virt
     # _@param_ `read_file` — guest path → its contents, `String`; may raise {GuestAgent::Unavailable}
     # 
     # _@param_ `file_exist` — guest path → `Boolean`
+    # 
+    # _@param_ `virt_xml` — the start of a `virt-xml` fix, with the connection the VM is on
     def self.assess: (
                        DomainConfig live,
                        DomainConfig inactive,
                        (GuestStorage | String)? guest,
                        network: HostNetwork,
                        read_file: untyped,
-                       file_exist: untyped
+                       file_exist: untyped,
+                       ?virt_xml: String
                      ) -> Health
 
     # Whether {.assess} wants the guest's disks: the VM runs, and its agent is connected.
@@ -2503,17 +2645,21 @@ module Virt
     # _@param_ `config`
     # 
     # _@param_ `next_boot` — the inactive definition
-    def self.balloon: (DomainConfig config, DomainConfig next_boot) -> Finding
+    # 
+    # _@param_ `edit` — `virt-xml` and the VM's name
+    def self.balloon: (DomainConfig config, DomainConfig next_boot, String edit) -> Finding
 
     # _@param_ `config`
-    def self.agent: (DomainConfig config) -> Finding
+    # 
+    # _@param_ `edit` — `virt-xml` and the VM's name
+    def self.agent: (DomainConfig config, String edit) -> Finding
 
-    # _@param_ `vm`
+    # _@param_ `edit` — `virt-xml` and the VM's name
     # 
     # _@param_ `disk` — from the live definition
     # 
     # _@param_ `next_boot` — the same target in the inactive one
-    def self.discard: (String vm, DomainConfig::Disk disk, DomainConfig::Disk? next_boot) -> Finding
+    def self.discard: (String edit, DomainConfig::Disk disk, DomainConfig::Disk? next_boot) -> Finding
 
     # _@return_ — in the order the window lists them
     attr_reader findings: ::Array[Finding]
@@ -2749,10 +2895,10 @@ module Virt
   # A disk image libvirt manages as a storage-pool volume — which is what lets virtui resize
   # it: libvirtd runs `qemu-img` as root on an image the user cannot even read.
   # 
-  #   vol = virsh.volume('/var/lib/libvirt/images/vt-ubuntu.qcow2')
+  #   vol = virsh.volume('vt-ubuntu', '/var/lib/libvirt/images/vt-ubuntu.qcow2')
   #   vol.pool             # => "default"
   #   vol.capacity         # => 15032385536, what the guest sees
-  #   virsh.resize_volume(vol.path, vol.capacity + 10.GiB)
+  #   virsh.resize_volume('vt-ubuntu', vol.path, vol.capacity + 10.GiB)
   # 
   # @!attribute [r] path
   #   @return [String] the image file
@@ -2923,10 +3069,16 @@ module Virt
     # _@param_ `virt_cache` — the runtime cache to read VM data from and act through
     # 
     # _@param_ `config` — handed to every {BallooningVM}
-    def initialize: (Cache virt_cache, ?config: Config::Ballooning) -> void
+    # 
+    # _@param_ `connections` — whether a VM starts enabled, by its connection
+    def initialize: (Cache virt_cache, ?config: Config::Ballooning, ?connections: Config::Connections) -> void
 
-    # Refreshes the per-VM ballooners from {Cache} (adding any new VMs), runs one control
-    # step on each, then debug-logs the outcome. Call every ~2 seconds.
+    # Runs one control step for every VM in {Cache}, giving a new one its ballooner, then
+    # debug-logs the outcome. Call every ~2 seconds.
+    # 
+    # A VM that is gone keeps its ballooner: its connection may only be down ({Fleet#domain_data}),
+    # and coming back must not turn on again the ballooning a user turned off. It may equally have
+    # been rebooted meanwhile, so nothing else is kept ({BallooningVM#gone}).
     def update: () -> void
 
     # Debug-logs the status of every running VM's ballooner.
@@ -2957,6 +3109,62 @@ module Virt
     def toggle_enable: (String vm_name) -> void
   end
 
+  # One libvirt to show the VMs of. libvirt keeps a host's system-wide VMs (`qemu:///system`)
+  # apart from each user's own (`qemu:///session`), and {.all} picks the ones to open:
+  # 
+  #   Connection.all.map(&:label)   # => ["system", "session"]
+  # 
+  # @!attribute [r] label
+  #   @return [String] what its VMs are shown under (see {Fleet}), and its table in the config
+  #     file's `[connections]`
+  # @!attribute [r] uri
+  #   @return [String] what `virsh -c` takes
+  class Connection < Data
+    GROUP: String
+
+    # The connections virtui opens: the system-wide one if the user may, and the user's own if it
+    # can hold a VM. `$LIBVIRT_DEFAULT_URI`, when set, is the only one. Logs what it leaves out.
+    # 
+    # Goes by the group and never tries: `virsh` would ask an outsider for a password on the
+    # terminal, on top of the screen, and no flag stops it (design/research.md
+    # R_libvirt_polkit_prompt).
+    # 
+    # _@param_ `env` — the environment
+    # 
+    # _@param_ `uid` — the effective user; root needs no group, and has no VMs of its own
+    # 
+    # _@param_ `member` — whether the user is in the {GROUP}
+    # 
+    # _@return_ — at least one
+    def self.all: (?::Hash[String, String] env, ?uid: Integer, ?member: bool) -> ::Array[Connection]
+
+    # The process's own groups, not `/etc/group`'s: a `usermod` counts only from the next login.
+    # 
+    # _@param_ `name` — the group; the specs pass their own
+    # 
+    # _@return_ — whether this process runs with it; `false` when the host has no such group
+    def self.group?: (?String name) -> bool
+
+    # Whether the user's own libvirt has a VM defined or is running. Asked because connecting to
+    # it starts it, and polling would then keep it up for a user who has no VMs there.
+    # 
+    # _@param_ `env` — the environment
+    def self.session_vms?: (::Hash[String, String] env) -> bool
+
+    # _@param_ `uri` — e.g. `qemu:///system`, or an alias from `libvirt.conf`
+    # 
+    # _@return_ — the host of a remote one, else the last part of its path, else its scheme:
+    # `lxc` for `lxc:///`
+    def self.label_of: (String uri) -> String
+
+    # _@return_ — what its VMs are shown under (see {Fleet}), and its table in the config
+    # file's `[connections]`
+    attr_reader label: String
+
+    # _@return_ — what `virsh -c` takes
+    attr_reader uri: String
+  end
+
   # A point-in-time snapshot of one VM: its static {DomainInfo} plus the runtime state and
   # metrics sampled at {#sampled_at}.
   # 
@@ -2972,7 +3180,8 @@ module Virt
   #   @return [Integer] cumulative used CPU time (user + system) in milliseconds; diffed
   #     between snapshots to compute usage
   # @!attribute [r] mem_stat
-  #   @return [MemoryStat, nil] memory stats; `nil` if the VM is not running
+  #   @return [MemoryStat, nil] memory stats; `nil` if the VM is not running, or its driver
+  #     reports none
   # @!attribute [r] disk_stat
   #   @return [Array<DiskStat>] disk stats, one per connected disk
   class DomainData < Data
@@ -3012,7 +3221,8 @@ module Virt
     # between snapshots to compute usage
     attr_reader cpu_time: Integer
 
-    # _@return_ — memory stats; `nil` if the VM is not running
+    # _@return_ — memory stats; `nil` if the VM is not running, or its driver
+    # reports none
     attr_reader mem_stat: MemoryStat?
 
     # _@return_ — disk stats, one per connected disk
@@ -3250,8 +3460,9 @@ module Virt
   #   @return [Integer] resident set size of the QEMU process on the host, in bytes — pages
   #     actually touched so far (QEMU allocates on demand, so this grows over the VM's life)
   # @!attribute [r] last_updated
-  #   @return [Integer] epoch seconds when these values were fetched from the VM; stops
-  #     advancing unless collection is armed (see {Virsh#set_mem_stats_period})
+  #   @return [Integer, nil] epoch seconds when these values were fetched from the VM; stops
+  #     advancing unless collection is armed (see {Virsh#set_mem_stats_period}). `nil` for a VM
+  #     with no balloon device, which has the host's figures only
   class MemoryStat < Data
     # _@return_ — the guest memory stats or nil if unavailable.
     def guest_mem: () -> ResourceUsage?
@@ -3311,8 +3522,9 @@ module Virt
     attr_reader rss: Integer
 
     # _@return_ — epoch seconds when these values were fetched from the VM; stops
-    # advancing unless collection is armed (see {Virsh#set_mem_stats_period})
-    attr_reader last_updated: Integer
+    # advancing unless collection is armed (see {Virsh#set_mem_stats_period}). `nil` for a VM
+    # with no balloon device, which has the host's figures only
+    attr_reader last_updated: Integer?
   end
 
   # The plain `virsh` transport: one process per command. Every mutating command goes
@@ -3335,6 +3547,9 @@ module Virt
   # Every command runs under `-q`, which is what makes the two transports return the same
   # bytes: without it `virsh` appends a blank line that an interactive session does not.
   class VirshSpawn
+    # _@param_ `uri` — the libvirt connection, for `virsh -c`; `nil` for `virsh`'s default
+    def initialize: (?uri: String?) -> void
+
     # A read whose stdout the caller parses. Identical to {#sync} in this transport; see
     # {VirshSession#query} for the one where it differs.
     # 
@@ -3458,17 +3673,21 @@ module Virt
 
     # Mirrors {Virsh#volume}: every simulated VM's image is in the `default` pool.
     # 
+    # _@param_ `_name` — VM name; the path is enough here too
+    # 
     # _@param_ `path` — the image, as {VMEmulator::VM#disk_path} names it
     # 
     # _@return_ — `nil` for a path no simulated VM has
-    def volume: (String path) -> Volume?
+    def volume: (String _name, String path) -> Volume?
 
     # Mirrors {Virsh#resize_volume}, refusing what libvirt refuses.
+    # 
+    # _@param_ `_name` — VM name
     # 
     # _@param_ `path` — the image (see {#volume})
     # 
     # _@param_ `capacity` — the new size, in bytes
-    def resize_volume: (String path, Integer capacity) -> void
+    def resize_volume: (String _name, String path, Integer capacity) -> void
 
     # Mirrors {Virsh#root_grow_plan}, through the same {GuestRootGrow.plan}; a simulated guest's
     # agent always runs commands, and its disk is GPT.
@@ -3508,6 +3727,11 @@ module Virt
     # 
     # _@param_ `target` — the disk's target; a simulated VM has only `vda`
     def enable_discard: (String name, String target) -> void
+
+    # Mirrors {Virsh#open_viewer}: a simulated VM has no console to open.
+    # 
+    # _@param_ `name` — VM name
+    def open_viewer: (String name) -> void
 
     # Mirrors {Virsh#virt_xml_available?}: the demo needs no `virt-xml`.
     # 
@@ -3932,7 +4156,14 @@ module Virt
     # _@param_ `vmid` — the VM name
     # 
     # _@param_ `config` — the triggers and the floor
-    def initialize: (Cache virt_cache, String vmid, ?config: Config::Ballooning) -> void
+    # 
+    # _@param_ `enabled` — whether it starts enabled
+    def initialize: (
+                      Cache virt_cache,
+                      String vmid,
+                      ?config: Config::Ballooning,
+                      ?enabled: bool
+                    ) -> void
 
     # The lowest `actual` this VM is ever shrunk to: {#min_actual}, or half the VM's configured
     # maximum if that is less. Not {#min_actual} alone: a VM configured with less than it would
@@ -3969,6 +4200,10 @@ module Virt
     # {Status#text}; the rest of the ticks only reach the debug log, through {Ballooning}.
     def update: () -> void
 
+    # Call instead of {#update} while the VM is not listed. It may come back freshly booted, so
+    # it is treated as stopped; only {#enabled?} survives.
+    def gone: () -> void
+
     # {#update} short of the bookkeeping {#standing} reads.
     def step: () -> void
 
@@ -3992,6 +4227,9 @@ module Virt
                   String report,
                   ::Array[untyped] voters
                 ) -> void
+
+    # _@param_ `text` — see {Status#text}
+    def stopped: (String text) -> void
 
     # Forgets everything observed about a VM we are no longer steering — it is stopped, or
     # the user switched ballooning off. Its guest's counters reset with it, so nothing seen
@@ -4843,9 +5081,9 @@ module Virt
   # says so once, at `warn`, so a misconfigured agent is not swallowed with the rest. See
   # design/decisions.md D_guest_agent_backoff.
   # 
-  # Timer-thread-confined: the strike counts are unguarded, and the sample under them is
-  # RPCs against a guest that may be sick — exactly the stall that must never reach the UI
-  # thread.
+  # One call at a time, which {Fleet::Lane} sees to: the strike counts are unguarded. Never on the
+  # UI thread: a sample is RPCs against a guest that may be sick — exactly the stall that must
+  # never reach it.
   class GuestSampler
     FAILURES_BEFORE_BACKOFF: Integer
     BACKOFF_SECONDS: Integer
@@ -5181,7 +5419,7 @@ module Virt
     STARTUP_TIMEOUT_SECONDS: Float
     MAX_PROMPT_BYTES: Integer
 
-    # _@param_ `uri` — a libvirt connection URI for `virsh -c`, or `nil` for the default. `test:///default` is libvirt's in-process driver and needs no daemon, which is how the specs exercise a real `virsh`
+    # _@param_ `uri` — a libvirt connection URI, or `nil` for `virsh`'s default. `test:///default` is libvirt's in-process driver and needs no daemon, which is how the specs exercise a real `virsh`
     # 
     # _@param_ `spawn` — transport for the calls a session must not serve, and the fallback once the session is written off
     # 
@@ -5551,11 +5789,15 @@ end
 # 
 # @!attribute [r] ballooning
 #   @return [Config::Ballooning] the `[ballooning]` table
+# @!attribute [r] connections
+#   @return [Config::Connections] the `[connections]` table
 class Config < Data
   MAPPER: Typemap::Mapper
 
   # _@param_ `ballooning`
-  def initialize: (?ballooning: Config::Ballooning) -> void
+  # 
+  # _@param_ `connections`
+  def initialize: (?ballooning: Config::Ballooning, ?connections: Config::Connections) -> void
 
   # The first `virtui/config.toml` that exists under `$XDG_CONFIG_HOME` (default `~/.config`),
   # then under each `$XDG_CONFIG_DIRS` entry (default `/etc/xdg`). Only the first is read, never
@@ -5575,6 +5817,9 @@ class Config < Data
 
   # _@return_ — the `[ballooning]` table
   attr_reader ballooning: Config::Ballooning
+
+  # _@return_ — the `[connections]` table
+  attr_reader connections: Config::Connections
 
   # A config file that cannot be used, its message prefixed with the file's path:
   # 
@@ -5634,6 +5879,45 @@ class Config < Data
     # ({Virt::BallooningVM#floor}).
     attr_reader min_actual_gib: Integer
   end
+
+  # One `[connections.<label>]` table: what holds for every VM of that connection.
+  # 
+  # @!attribute [r] ballooning
+  #   @return [Boolean] whether its VMs start with automatic ballooning on; `m` still turns it on
+  #     or off for one VM
+  class Connection < Data
+    # _@param_ `ballooning`
+    def initialize: (?ballooning: bool) -> void
+
+    # _@return_ — whether its VMs start with automatic ballooning on; `m` still turns it on
+    # or off for one VM
+    attr_reader ballooning: bool
+  end
+
+  # The `[connections]` table: settings per libvirt connection, by the label its VMs are shown
+  # under ({Virt::Connection#label}).
+  # 
+  # @!attribute [r] system
+  #   @return [Config::Connection] `[connections.system]`, the host's system-wide VMs
+  # @!attribute [r] session
+  #   @return [Config::Connection] `[connections.session]`, the user's own VMs
+  class Connections < Data
+    # _@param_ `system`
+    # 
+    # _@param_ `session`
+    def initialize: (?system: Config::Connection, ?session: Config::Connection) -> void
+
+    # _@param_ `label` — a connection's label; `nil` for a demo VM, which has none
+    # 
+    # _@return_ — the defaults for a label with no table
+    def of: (String? label) -> Config::Connection
+
+    # _@return_ — `[connections.system]`, the host's system-wide VMs
+    attr_reader system: Config::Connection
+
+    # _@return_ — `[connections.session]`, the user's own VMs
+    attr_reader session: Config::Connection
+  end
 end
 
 # Host operating-system metrics: {System::Info} reads the host's CPU, memory and
@@ -5676,7 +5960,8 @@ module System
     # 
     # Runs `df` on the given files and groups the results by physical disk, folding each
     # file's size into that disk's {DiskUsage}. Returns an empty hash when `qcow2_files`
-    # is empty.
+    # is empty. A file this user cannot reach, as one in `/root`, is left out: `df` fails as a
+    # whole over one such path.
     # 
     # _@param_ `qcow2_files` — `[path, size_in_bytes]` pairs for the qcow2 files used by VMs
     # 

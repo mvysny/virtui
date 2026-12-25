@@ -76,6 +76,16 @@ describe Config do
       assert_includes @log.string, path
     end
 
+    it 'turns ballooning off for one connection' do
+      write_config('user', "[connections.session]\nballooning = false\n")
+      connections = Config.load(env).connections
+      refute connections.of('session').ballooning
+      assert connections.of('system').ballooning
+      assert connections.of('nas').ballooning, 'a label with no table'
+      assert connections.of(nil).ballooning, 'a demo VM'
+      assert_includes load_error("[connections.sesion]\nballooning = false\n").message, 'connections.sesion: unknown key'
+    end
+
     it 'reads only the first file found' do
       write_config('user', "[ballooning]\nraise_at_percent = 70\n")
       write_config('sys1', "[ballooning]\nmin_actual_gib = 4\n")

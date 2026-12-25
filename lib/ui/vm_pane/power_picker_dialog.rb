@@ -8,7 +8,7 @@ module UI
     #
     #   PowerPickerDialog.new(virt_cache, 'vt-ubuntu').open
     #
-    #   ┌Power─────────────────────────────────────────┐
+    #   ┌Power: vt-ubuntu──────────────────────────────┐
     #   │s Start (VM not stopped)                      │
     #   │o shut dOwn gracefully                        │
     #   │u sync, remoUnt ro, power off (SysRq)         │
@@ -25,7 +25,7 @@ module UI
       def initialize(virt_cache, vm)
         @virt_cache = virt_cache
         @vm = vm
-        super('Power', options) { pick(_1) }
+        super("Power: #{vm}", options) { pick(_1) }
       end
 
       private

@@ -168,9 +168,12 @@ module UI
     # current cache data, and recomputes the allowed cursor positions. The rows lay
     # themselves out at paint time, so a resize needs no call here.
     #
+    # The cursor stays on its VM, whatever rows come and go above it: the next key acts on that VM.
+    #
     # @return [void]
     def update
       theme = screen.theme
+      selected = current_vm
       domains = @virt_cache.domains.sort_by(&:upcase) # Array<String>
       cursor_positions = [] # allowed cursor positions
       cpus = @virt_cache.cpu_info.cpus
@@ -195,8 +198,9 @@ module UI
                           host_cpu_usage, 100, theme[:cpu])]
           end
 
-          guest_mem_usage = data.mem_stat.guest_mem
-          host_mem_usage = ResourceUsage.of(host_ram.total, data.mem_stat.host_mem.used)
+          # Either half is blank when nobody reports it: a VM with no balloon device has the host's only.
+          guest_mem_usage = data.mem_stat&.guest_mem
+          host_mem_usage = data.mem_stat && ResourceUsage.of(host_ram.total, data.mem_stat.rss)
           rows << split_row(domain_name, "    #{theme.ram('RAM')}") do |width|
             [usage_bar(width, guest_mem_usage, theme[:ram_vm]), usage_bar(width, host_mem_usage, theme[:ram])]
           end
@@ -213,11 +217,13 @@ module UI
           end
         end
       end
+      # A VM's first row is its header; one that is gone leaves the cursor to the nearest VM above.
+      position = (rows.index { _1.vm == selected } if selected) || @list.cursor.position
       @list.items = rows
       @list.cursor = if cursor_positions.empty?
                        Component::List::Cursor.new
                      else
-                       Component::List::Cursor::Limited.new(cursor_positions, position: @list.cursor.position)
+                       Component::List::Cursor::Limited.new(cursor_positions, position: position)
                      end
     end
 
@@ -246,7 +252,7 @@ module UI
       when 'd' then self.show_disk_stat = !show_disk_stat
       when 'v'
         $log.info "Launching viewer for '#{vm}'"
-        Run.async('virt-manager', '--connect', 'qemu:///system', '--show-domain-console', vm)
+        @virt_cache.virt.open_viewer(vm)
       else
         return false
       end
@@ -395,7 +401,7 @@ module UI
     # @return [Row] the overview row
     def overview_row(cache)
       line = "#{format_domain_state(cache.data.state)} #{format_guest_os(cache.guest_os)} " \
-             "#{screen.theme.vm_name(cache.info.name)}"
+             "#{format_name(cache.info.name)}"
       words = tone = nil
       if cache.data.running?
         if cache.data.balloon?
@@ -415,6 +421,14 @@ module UI
       end
       address = cache.ip_address
       Row.new(cache.info.name, ->(width) { header(width, line, address, words:, tone:) })
+    end
+
+    # @param vm [String] the VM's name, with its connection's label if it has one
+    # @return [String] the label dim and the name bright: `system / Ubuntu`
+    def format_name(vm)
+      label, name = Virt::Fleet.split(vm)
+      theme = screen.theme
+      "#{theme.hint(Virt::Fleet.id(label, '')) if label}#{theme.vm_name(name)}"
     end
 
     # A guest │ host row: `caption` then the two cells, each as wide as {#column_width}.

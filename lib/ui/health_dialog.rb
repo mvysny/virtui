@@ -203,7 +203,7 @@ module UI
 
       Component::ConfirmDialog.confirm(
         confirm,
-        "This runs virt-xml '#{vm}' --edit #{args}, which changes the definition '#{vm}' reads at its next " \
+        "This runs virt-xml --edit #{args} on '#{vm}', which changes the definition it reads at its next " \
         "start. It takes effect once '#{vm}' is powered off and on: a reboot from inside the guest keeps the old " \
         'device.',
         confirm: confirm_button

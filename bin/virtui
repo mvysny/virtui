@@ -11,6 +11,7 @@ ENV['BUNDLE_GEMFILE'] ||= File.expand_path('../Gemfile', __dir__)
 require 'bundler'
 Bundler.setup(:default)
 
+require 'stringio'
 require 'tty-logger'
 require_relative '../lib/virtui'
 
@@ -32,32 +33,33 @@ end
 # Update terminal title to show "VirTUI"
 print "\e]0;VirTUI\a"
 
+# Held back until there is a log pane to put it in: which connections were opened or do not answer
+# is said from here on, and the screen would paint over it.
+early_log = StringIO.new
+$log.remove_handler :console
+$log.add_handler [:console, { output: early_log, enable_color: true }]
+
 # The virsh CLI is the only real backend — see design/decisions.md D_virsh_cli. With no virsh
 # installed there is nothing to manage, so fall back to the demo fleet.
 #
-# Reads come from one long-lived virsh child instead of a process per command: ~78x less
-# CPU per read (design/decisions.md D_virsh_session), and it degrades to spawning by itself if
-# the child misbehaves, logging why. To go back to a process per command, put
-# Virt::VirshSpawn.new here and drop the guest sampler with it — the guest swap level is
-# three qemu-agent-command calls per running VM per tick, and it is the process spawn, not
-# the libvirt round-trip, that makes those unaffordable (design/decisions.md D_guest_swap_level).
-#
-# No `-c URI`: virsh's own default picks the libvirt (README, Setup; design/research.md
-# R_libvirt_default_uri). Another host runs its own virtui, reached over ssh, rather than this
+# This host's libvirts only: another host runs its own virtui, reached over ssh, rather than this
 # one connecting to it.
-runner = Virt::VirshSession.new if Virt::Virsh.available?
-virt = if runner
-         sampler = Virt::GuestSampler.new(agent: Virt::GuestAgent.new(runner: runner))
-         Virt::Virsh.new(runner: runner, guest_sampler: sampler)
-       else
-         Virt::VMEmulator.demo
-       end
+fleet = Virt::Fleet.new(Virt::Connection.all.to_h { [_1.label, Virt::Virsh.connect(_1.uri)] }) if Virt::Virsh.available?
 
 # The demo fleet runs on an emulated host too: its disk images exist nowhere, so the real host's
 # `df` on them would fail, and its 32 GiB matches the fleet's memory rather than this machine's.
-virt_cache = Virt::Cache.new(virt, runner ? System::Info.new : System::Emulator.new)
+begin
+  virt_cache = if fleet
+                 Virt::Cache.new(fleet, System::Info.new)
+               else
+                 Virt::Cache.new(Virt::VMEmulator.demo, System::Emulator.new)
+               end
+rescue StandardError
+  $stderr.write(early_log.string) # may say why, e.g. that the user is not in the libvirt group
+  raise
+end
 
-ballooning = Virt::Ballooning.new(virt_cache, config: config.ballooning)
+ballooning = Virt::Ballooning.new(virt_cache, config: config.ballooning, connections: config.connections)
 screen = Tuile::Screen.new
 screen.on_error { |e| $log.fatal('Uncaught event loop exception', e.error) }
 # Before the layout: the panes read the theme as they are built. The screen re-resolves
@@ -69,6 +71,7 @@ screen.content = layout
 # keeps it current (tuile design/decisions.md `D-status-bar`).
 screen.on_focus_changed { layout.refresh_status }
 layout.vms.focus
+layout.log.log(early_log.string) unless early_log.string.empty?
 
 # 2s: fast enough that ballooning can ramp a VM up before it starts swapping. Polling
 # harder buys nothing — libvirt refreshes guest balloon data only every ~5s anyway
@@ -92,5 +95,5 @@ begin
 ensure
   scheduler.shutdown
   screen.close
-  runner&.close
+  fleet&.close
 end

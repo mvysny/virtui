@@ -101,7 +101,7 @@ filesystem at the next boot; otherwise start the VM and grow it with M, Grow roo
     def self.start(virt, vm)
       task = BackgroundTask.new("Reading #{vm}'s disks") do
         disks = virt.domain_config(vm).disks.select { _1.device == 'disk' && _1.type == 'file' && _1.source }
-        disks.map { [_1, virt.volume(_1.source)] }
+        disks.map { [_1, virt.volume(vm, _1.source)] }
       end
       task.run { |disks| pick(virt, vm, disks) }
     end
@@ -139,7 +139,7 @@ filesystem at the next boot; otherwise start the VM and grow it with M, Grow roo
       size = format_byte_size(capacity)
       # Not cancelable: a cancel could not stop libvirtd's qemu-img, only lie that it had.
       task = BackgroundTask.new("Resizing #{vm}'s #{target} to #{size}", cancelable: false) do
-        virt.resize_volume(volume.path, capacity)
+        virt.resize_volume(vm, volume.path, capacity)
       end
       task.run { Component::ConfirmDialog.alert("#{vm}'s #{target} is now #{size}", GUEST_HINT) }
     end

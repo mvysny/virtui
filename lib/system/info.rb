@@ -50,7 +50,8 @@ module System
     #
     # Runs `df` on the given files and groups the results by physical disk, folding each
     # file's size into that disk's {DiskUsage}. Returns an empty hash when `qcow2_files`
-    # is empty.
+    # is empty. A file this user cannot reach, as one in `/root`, is left out: `df` fails as a
+    # whole over one such path.
     #
     # @param qcow2_files [Array<Array(String, Integer)>] `[path, size_in_bytes]` pairs for
     #   the qcow2 files used by VMs
@@ -59,6 +60,7 @@ module System
     # @return [Hash{String => DiskUsage}] physical disk name => its usage
     # @raise [RuntimeError] if the underlying `df` command fails (via {Run.sync})
     def disk_usage(qcow2_files, test_df = nil)
+      qcow2_files = qcow2_files.select { |path, _| File.exist?(path) } if test_df.nil?
       return {} if qcow2_files.empty?
 
       df = test_df || Run.sync('df', '-P', *qcow2_files.map { |it| it[0] })

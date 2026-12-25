@@ -32,6 +32,8 @@ Every fact lives in exactly one of these; the others link to it.
 
 - **Backend reads run off the UI thread — on the timer thread, or in a `UI::BackgroundTask` through a spawned process; components are touched on the UI thread only, through the event queue.** A read from the UI thread blocks behind the `virsh` session's one mutex and one child; the hand-off is in architecture.md. See `D_background_task`.
 - **Per-domain memos of backend reads live on `Virt::Cache`, never on `Virt::Virsh`.** The UI thread reaches `Virsh` for the power keys, so state there is state two threads share. See `D_guest_os_from_xml`.
+- **A VM's id is `label / name`, and only `Virt::Fleet` takes it apart.** Two connections may each have a VM of that name, so a bare name reaches libvirt only below `Fleet`. See `D_fleet`.
+- **The `libvirt` group decides whether `qemu:///system` is opened; virtui never tries it to find out.** `virsh` would ask for a password on top of the screen. See `R_libvirt_polkit_prompt`.
 - **Every subprocess goes through `Run`, one argument per word.** A single string goes through `/bin/sh` and breaks on a VM named `it's`. See `D_argv_not_shell`.
 - **Only reads (`query`) are served by the long-lived `virsh` session; every mutating command spawns its own process** and keeps its own exit status. See `D_virsh_session`.
 - **`Virt::GuestAgent` only reads (guest files, `guest-get-fsinfo`); `guest-exec` runs only in `Virt::GuestRootGrow`, from the operator-confirmed Grow root flow, with a fixed argv — never from the loop.** See `D_guest_root_grow`.
@@ -39,12 +41,12 @@ Every fact lives in exactly one of these; the others link to it.
 - **`MemLevelRaiseVoter`'s trigger stays above `MemLevelShrinkVoter`'s.** Otherwise both vote on one sample and the VM hunts; `Config::Ballooning#validate` refuses a config that breaks it. See `D_ballooning_voters`.
 - **Config is read once, before the screen exists, and each component gets its slice as a constructor argument** — never the whole `Config`, never a global. See `D_config_file`.
 - **Durations run on the uptime clock (`Cooldown`); specs move them with `Uptime.travel`, never Timecop.** Timecop leaves `CLOCK_MONOTONIC` where it is, so a Timecop'd cooldown test passes vacuously. See `D_cooldown_monotonic`.
-- **The guest-agent reads (swap level, filesystem usage, SysRq mask) are the only reads allowed to go quiet.** A guest that cannot answer is written off and the poll goes on; every other backend failure raises. See `D_guest_agent_backoff`.
+- **The guest-agent reads (swap level, filesystem usage, SysRq mask) are the only reads allowed to go quiet.** A guest that cannot answer is written off and the poll goes on; every other backend failure raises, except that one dead or hung connection of several, or one VM's failed read, is logged and left out (`D_fleet`). See `D_guest_agent_backoff`.
 
 ## Module map
 
 - `bin/virtui` — constructs every object, starts the 2 s timer and tuile's event loop.
-- `lib/virt/` → `Virt::` — the libvirt backend: `virsh` transports and parsers, the runtime cache, the ballooning controller, the demo emulator.
+- `lib/virt/` → `Virt::` — the libvirt backend: the connections and the fleet that merges them, `virsh` transports and parsers, the runtime cache, the ballooning controller, the demo emulator.
 - `lib/virt/ballooning_vm/` — the ballooning inputs, one voter or vetoer per class.
 - `lib/system/` → `System::` — host CPU, RAM and disk from `/proc` and `df`, with an emulator double.
 - `lib/ui/` → `UI::` — the tuile panes, theme and tint; reads only `Virt::Cache`.

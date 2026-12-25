@@ -17,12 +17,15 @@
 #
 # @!attribute [r] ballooning
 #   @return [Config::Ballooning] the `[ballooning]` table
-class Config < Data.define(:ballooning)
+# @!attribute [r] connections
+#   @return [Config::Connections] the `[connections]` table
+class Config < Data.define(:ballooning, :connections)
   # @return [Typemap::Mapper]
   MAPPER = Typemap::Mapper.new(types: Typemap::Mapper::RBSTypes.new)
 
   # @param ballooning [Config::Ballooning]
-  def initialize(ballooning: Ballooning.new) = super
+  # @param connections [Config::Connections]
+  def initialize(ballooning: Ballooning.new, connections: Connections.new) = super
 
   # The first `virtui/config.toml` that exists under `$XDG_CONFIG_HOME` (default `~/.config`),
   # then under each `$XDG_CONFIG_DIRS` entry (default `/etc/xdg`). Only the first is read, never

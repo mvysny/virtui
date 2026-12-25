@@ -7,7 +7,7 @@ module UI
     #
     #   MaintenancePickerDialog.new(virt_cache, 'vt-ubuntu').open
     #
-    #   ┌Maintenance──────────────────────────────────────────┐
+    #   ┌Maintenance: vt-ubuntu───────────────────────────────┐
     #   │r Resize disk image… (shut the VM down first)        │
     #   │g Grow root filesystem…                              │
     #   │h Health check… (full scan: VM running)              │
@@ -25,7 +25,7 @@ module UI
         @virt_cache = virt_cache
         @vm = vm
         state = virt_cache.state(vm)
-        super('Maintenance',
+        super("Maintenance: #{vm}",
               [['r', 'Resize disk image…', state == :shut_off ? {} : { disabled: 'shut the VM down first' }],
                ['g', 'Grow root filesystem…', state == :running ? {} : { disabled: 'start the VM first' }],
                ['h', 'Health check… (full scan: VM running)', {}]]) { pick(_1) }

@@ -21,6 +21,11 @@ module Virt
   # Every command runs under `-q`, which is what makes the two transports return the same
   # bytes: without it `virsh` appends a blank line that an interactive session does not.
   class VirshSpawn
+    # @param uri [String, nil] the libvirt connection, for `virsh -c`; `nil` for `virsh`'s default
+    def initialize(uri: nil)
+      @virsh = ['virsh', '-q', *(['-c', uri] if uri)]
+    end
+
     # A read whose stdout the caller parses. Identical to {#sync} in this transport; see
     # {VirshSession#query} for the one where it differs.
     #
@@ -35,7 +40,7 @@ module Virt
     # @return [String] the command's stdout
     # @raise [RuntimeError] if the command fails (via {Run.sync})
     def sync(*args)
-      Run.sync('virsh', '-q', *args)
+      Run.sync(*@virsh, *args)
     end
 
     # Runs a command without waiting for it, for the ones too slow to block on
@@ -44,7 +49,7 @@ module Virt
     # @param args [Array<String>] a `virsh` subcommand and its arguments, one per element
     # @return [Thread] the thread running the command (see {Run.async})
     def async(*args)
-      Run.async('virsh', '-q', *args)
+      Run.async(*@virsh, *args)
     end
 
     # Releases nothing — this transport holds no state. Present so a caller can close

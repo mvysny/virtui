@@ -9,22 +9,31 @@ module Virt
   class Ballooning
     # @param virt_cache [Cache] the runtime cache to read VM data from and act through
     # @param config [Config::Ballooning] handed to every {BallooningVM}
-    def initialize(virt_cache, config: Config::Ballooning.new)
+    # @param connections [Config::Connections] whether a VM starts enabled, by its connection
+    def initialize(virt_cache, config: Config::Ballooning.new, connections: Config::Connections.new)
       @virt_cache = virt_cache
       @config = config
+      @connections = connections
       # Hash{String => BallooningVM}, keyed by VM name
       @ballooning = {}
     end
 
-    # Refreshes the per-VM ballooners from {Cache} (adding any new VMs), runs one control
-    # step on each, then debug-logs the outcome. Call every ~2 seconds.
+    # Runs one control step for every VM in {Cache}, giving a new one its ballooner, then
+    # debug-logs the outcome. Call every ~2 seconds.
+    #
+    # A VM that is gone keeps its ballooner: its connection may only be down ({Fleet#domain_data}),
+    # and coming back must not turn on again the ballooning a user turned off. It may equally have
+    # been rebooted meanwhile, so nothing else is kept ({BallooningVM#gone}).
     #
     # @return [void]
     def update
-      @ballooning = @virt_cache.domains.to_h do |domainid|
-        [domainid, @ballooning[domainid] || BallooningVM.new(@virt_cache, domainid, config: @config)]
+      domains = @virt_cache.domains
+      @ballooning.except(*domains).each_value(&:gone)
+      domains.each do |vm|
+        @ballooning[vm] ||= BallooningVM.new(@virt_cache, vm, config: @config,
+                                                              enabled: @connections.of(Fleet.split(vm).first).ballooning)
+        @ballooning[vm].update
       end
-      @ballooning.each_value(&:update)
       log_statuses
     end
 
@@ -32,7 +41,7 @@ module Virt
     # @return [void]
     def log_statuses
       $log.debug do
-        statuses = @ballooning.filter do |_vmid, ballooning|
+        statuses = @ballooning.slice(*@virt_cache.domains).filter do |_vmid, ballooning|
           ballooning.was_running?
         end
         statuses = statuses.map { |vmid, ballooning| "#{vmid}: #{ballooning.status.text}" }.join "\n"

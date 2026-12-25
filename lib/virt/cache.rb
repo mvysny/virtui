@@ -193,7 +193,8 @@ module Virt
         prev_data = prev_cache&.data
         # Age is wall-clock (sampled_at minus last_updated), never the delta between two
         # polls' last_updated — see design/decisions.md D_wall_clock_mem_age.
-        age = next_data.mem_stat.nil? ? nil : ((next_data.sampled_at / 1000) - next_data.mem_stat.last_updated)
+        last_updated = next_data.mem_stat&.last_updated
+        age = last_updated && ((next_data.sampled_at / 1000) - last_updated)
         VMCache.new(next_data, next_data.cpu_usage(prev_data).clamp(0, nil), age,
                     swap_out_rate(prev_cache, next_data), guest_swap, guest_os, ip_address, guest_fs_usage,
                     sysrq_mask)
@@ -233,9 +234,9 @@ module Virt
       # CPU usage normalized to the guest's own core count, so 100% means every guest core
       # is fully utilized (unlike the per-core {#cpu_usage}).
       #
-      # @return [Float] guest CPU usage, `0..100%`
+      # @return [Float] guest CPU usage, `0..100%`; 0 for a VM whose driver reports no CPUs
       def guest_cpu_usage
-        cpu_usage / info.cpus
+        info.cpus.zero? ? 0.0 : cpu_usage / info.cpus
       end
 
       # Whether the guest memory data is too old to trust (≥ 12s).
@@ -256,42 +257,18 @@ module Virt
     # overlapping itself.
     #
     # @return [void]
-    # @raise [RuntimeError] if reading VM or host data fails (e.g. `virsh`/`df` errors)
+    # @raise [RuntimeError] if the VMs cannot be listed, or reading host data fails
     def update
       @write_lock.synchronize do
         old_cache = @cache
         domain_data = @virt.domain_data
         cache = Concurrent::Map.new(options: { initial_capacity: domain_data.length })
         domain_data.each do |did, data|
-          prev_data = old_cache[did]&.data
-          # `||=` is the whole memo: no first-sighting edge to detect, and a read that failed
-          # is retried next tick rather than cached as a permanent `:unknown`. Safe only
-          # because {Virsh#guest_os} answers {GuestOS::UNKNOWN} instead of `nil`.
-          guest_os = (@guest_os[did] ||= @virt.guest_os(did))
-          # Only running VMs, and one read each: a stopped VM has no agent to answer, and the
-          # cost is per-VM rather than per-fleet (see {Virsh#guest_swap}).
-          if data.running?
-            guest_swap = guest_os.no_proc_meminfo? ? nil : @virt.guest_swap(did)
-            ip_address = @virt.ip_address(did)
-            guest_fs_usage = guest_fs_usage(did, old_cache[did]&.guest_fs_usage)
-            # Once per boot: a hung shutdown has no agent left to ask.
-            sysrq_mask = old_cache[did]&.sysrq_mask || (@virt.guest_sysrq_mask(did) if guest_os.linux?)
-            # After the reads, so a write-off they just made sees the agent's state at once.
-            @virt.revive_guest(did)
-          else
-            # Strikes burned during the shutdown must not greet the next boot.
-            guest_swap = nil
-            ip_address = nil
-            guest_fs_usage = nil
-            sysrq_mask = nil
-            @guest_fs_fresh.delete(did)
-            @virt.forget_guest(did)
-          end
-          cache[did] = VMCache.diff(old_cache[did], data, guest_swap, guest_os, ip_address, guest_fs_usage,
-                                    sysrq_mask)
+          previous = old_cache[did]
+          cache[did] = vm_cache(did, data, previous)
           # A VM just (re)started: arm its guest mem-stat collection, or the balloon stats
           # stay frozen (see {Virsh#set_mem_stats_period}).
-          @virt.set_mem_stats_period(did, STATS_PERIOD_SECONDS) if data.running? && !prev_data&.running?
+          @virt.set_mem_stats_period(did, STATS_PERIOD_SECONDS) if data.running? && !previous&.data&.running?
         end
         @cache = cache
 
@@ -315,13 +292,52 @@ module Virt
       ResourceUsage.of(du.usage.total, disk_stat.allocated)
     end
 
+    # One VM's new entry: its snapshot plus the reads made per VM. One of those that fails, as when
+    # the VM stopped since the snapshot, is logged and blanks what was not read yet; the snapshot
+    # stands, and so does every other VM's tick.
+    #
+    # @param domain [String] VM name
+    # @param data [DomainData] this tick's snapshot
+    # @param previous [VMCache, nil] the last tick's entry
+    # @return [VMCache]
+    private def vm_cache(domain, data, previous)
+      guest_swap = ip_address = guest_fs_usage = sysrq_mask = nil
+      begin
+        # `||=` is the whole memo: no first-sighting edge to detect, and a read that failed
+        # is retried next tick rather than cached as a permanent `:unknown`. Safe only
+        # because {Virsh#guest_os} answers {GuestOS::UNKNOWN} instead of `nil`.
+        guest_os = (@guest_os[domain] ||= @virt.guest_os(domain))
+        # Only running VMs, and one read each: a stopped VM has no agent to answer, and the
+        # cost is per-VM rather than per-fleet (see {Virsh#guest_swap}).
+        if data.running?
+          guest_fs_usage = previous&.guest_fs_usage
+          sysrq_mask = previous&.sysrq_mask
+          guest_swap = @virt.guest_swap(domain) unless guest_os.no_proc_meminfo?
+          ip_address = @virt.ip_address(domain)
+          guest_fs_usage = guest_fs_usage(domain, guest_fs_usage)
+          # Once per boot: a hung shutdown has no agent left to ask.
+          sysrq_mask ||= @virt.guest_sysrq_mask(domain) if guest_os.linux?
+          # After the reads, so a write-off they just made sees the agent's state at once.
+          @virt.revive_guest(domain)
+        else
+          # Strikes burned during the shutdown must not greet the next boot.
+          @guest_fs_fresh.delete(domain)
+          @virt.forget_guest(domain)
+        end
+      rescue StandardError => e
+        $log.error("#{domain}: cannot read all of its figures: #{e.message.strip}")
+      end
+      VMCache.diff(previous, data, guest_swap, guest_os || GuestOS::UNKNOWN, ip_address, guest_fs_usage, sysrq_mask)
+    end
+
     # A running guest's filesystem usage: the last good read while it is fresh, else a new one.
     #
     # @param domain [String] VM name; must be running
     # @param previous [Hash{String => ResourceUsage}, nil] what the last tick carried
     # @return [Hash{String => ResourceUsage}, nil] see {VMCache#guest_fs_usage}
     private def guest_fs_usage(domain, previous)
-      return previous if @guest_fs_fresh[domain]&.active?
+      # A VM back from an outage of its connection is fresh with nothing to carry.
+      return previous if previous && @guest_fs_fresh[domain]&.active?
 
       @virt.guest_fs_usage(domain).tap do |usage|
         @guest_fs_fresh[domain] = Cooldown.of(GUEST_FS_SECONDS) unless usage.nil?

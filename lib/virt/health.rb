@@ -70,10 +70,12 @@ module Virt
     # @param read_file [#call] guest path → its contents, `String`; may raise
     #   {GuestAgent::Unavailable}
     # @param file_exist [#call] guest path → `Boolean`
+    # @param virt_xml [String] the start of a `virt-xml` fix, with the connection the VM is on
     # @return [Health]
-    def self.assess(live, inactive, guest, network:, read_file:, file_exist:)
-      findings = [balloon(live, inactive), agent(live)] + live.disks.select { checked_disk?(_1) }.map do |disk|
-        discard(live.name, disk, inactive.disks.find { _1.target == disk.target })
+    def self.assess(live, inactive, guest, network:, read_file:, file_exist:, virt_xml: 'virt-xml')
+      edit = "#{virt_xml} #{live.name}"
+      findings = [balloon(live, inactive, edit), agent(live, edit)] + live.disks.select { checked_disk?(_1) }.map do |disk|
+        discard(edit, disk, inactive.disks.find { _1.target == disk.target })
       end
       findings += AddressChecks.new(live, network).findings
       findings += case guest
@@ -108,12 +110,13 @@ module Virt
 
     # @param config [DomainConfig]
     # @param next_boot [DomainConfig] the inactive definition
+    # @param edit [String] `virt-xml` and the VM's name
     # @return [Finding]
-    private_class_method def self.balloon(config, next_boot)
+    private_class_method def self.balloon(config, next_boot, edit)
       balloon = config.balloon
       if balloon.nil?
         Finding.new(:warning, 'balloon', 'no balloon device: virtui cannot resize this VM\'s memory',
-                    "virt-xml #{config.name} --edit --memballoon model=virtio, then power it off and on")
+                    "#{edit} --edit --memballoon model=virtio, then power it off and on")
       elsif balloon.free_page_reporting
         Finding.new(:ok, 'balloon', "#{balloon.model}, free page reporting", nil)
       elsif next_boot.balloon&.free_page_reporting
@@ -122,18 +125,19 @@ module Virt
       else
         Finding.new(:note, 'balloon', "#{balloon.model}, no free page reporting: memory the guest frees " \
                                       'stays with it until the balloon takes it',
-                    "virt-xml #{config.name} --edit --memballoon freePageReporting=on, then power it off and on",
+                    "#{edit} --edit --memballoon freePageReporting=on, then power it off and on",
                     :free_page_reporting)
       end
     end
 
     # @param config [DomainConfig]
+    # @param edit [String] `virt-xml` and the VM's name
     # @return [Finding]
-    private_class_method def self.agent(config)
+    private_class_method def self.agent(config, edit)
       case config.agent
       when nil
         Finding.new(:warning, 'agent', 'no guest agent channel: no swap level, no guest checks',
-                    "virt-xml #{config.name} --add-device --channel " \
+                    "#{edit} --add-device --channel " \
                     "unix,target.type=virtio,target.name=#{DomainConfig::AGENT_CHANNEL}, " \
                     'then install qemu-guest-agent in the guest')
       when :disconnected
@@ -144,13 +148,13 @@ module Virt
       end
     end
 
-    # @param vm [String]
+    # @param edit [String] `virt-xml` and the VM's name
     # @param disk [DomainConfig::Disk] from the live definition
     # @param next_boot [DomainConfig::Disk, nil] the same target in the inactive one
     # @return [Finding]
-    private_class_method def self.discard(vm, disk, next_boot)
+    private_class_method def self.discard(edit, disk, next_boot)
       target = disk.target
-      fix = "virt-xml #{vm} --edit target=#{target} --disk discard=unmap, then power it off and on"
+      fix = "#{edit} --edit target=#{target} --disk discard=unmap, then power it off and on"
       if disk.discard == 'unmap'
         Finding.new(:ok, target, 'discards reach the image', nil)
       elsif next_boot&.discard == 'unmap'

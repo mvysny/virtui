@@ -96,16 +96,16 @@ module Virt
     # Raised when a reply does not arrive within the configured read timeout.
     class Timeout < TransportError; end
 
-    # @param uri [String, nil] a libvirt connection URI for `virsh -c`, or `nil` for the
-    #   default. `test:///default` is libvirt's in-process driver and needs no daemon,
-    #   which is how the specs exercise a real `virsh`
+    # @param uri [String, nil] a libvirt connection URI, or `nil` for `virsh`'s default.
+    #   `test:///default` is libvirt's in-process driver and needs no daemon, which is how the
+    #   specs exercise a real `virsh`
     # @param spawn [VirshSpawn] transport for the calls a session must not serve, and the
     #   fallback once the session is written off
     # @param read_timeout [Float] seconds to wait for one reply; lowered by the specs,
     #   which deliberately wedge a session and would otherwise wait
     #   {READ_TIMEOUT_SECONDS} to find out
     # @raise [TransportError] if the child never printed a usable prompt
-    def initialize(uri: nil, spawn: VirshSpawn.new, read_timeout: READ_TIMEOUT_SECONDS)
+    def initialize(uri: nil, spawn: VirshSpawn.new(uri: uri), read_timeout: READ_TIMEOUT_SECONDS)
       @uri = uri
       @spawn = spawn
       @read_timeout = read_timeout
@@ -209,11 +209,15 @@ module Virt
     # @return [void]
     # @raise [TransportError] if nothing prompt-shaped arrived in time
     private def start
-      args = @uri ? ['-c', @uri] : []
+      # The URI goes in the environment, not as `-c`: `virsh` exits when it cannot open a `-c`,
+      # but connects to its default lazily, so the child outlives a libvirtd that is down.
+      # `virsh` prefers its own VIRSH_DEFAULT_CONNECT_URI, so the user's must not reach it.
+      env = CHILD_ENV
+      env = env.merge('LIBVIRT_DEFAULT_URI' => @uri, 'VIRSH_DEFAULT_CONNECT_URI' => nil) if @uri
       # `pgroup: true` shields the child from every signal the terminal sends to virtui's
       # process group — a window resize above all, which makes readline repaint a line
       # nobody typed straight into the reply stream. See design/decisions.md D_virsh_own_pgroup.
-      @stdin, @stdout, @stderr, @wait = Open3.popen3(CHILD_ENV, 'virsh', '-q', *args, pgroup: true)
+      @stdin, @stdout, @stderr, @wait = Open3.popen3(env, 'virsh', '-q', pgroup: true)
 
       banner = read_quiescent(@stdout, STARTUP_TIMEOUT_SECONDS)
       # A failed connection prints errors first, but `virsh` stays in the REPL and

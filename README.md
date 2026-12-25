@@ -23,12 +23,13 @@ the decision of how much memory to move. Requires Ruby 3.3+; tested on Linux onl
 - Install the `virsh` binary via `sudo apt install libvirt-clients` — virtui shells out to `virsh` to talk to the libvirt daemon.
 - Optionally `sudo apt install virt-install`: the health check (`M` → Health check) turns on
   a VM's free page reporting and a disk's `discard=unmap` through its `virt-xml`.
-- To give your user control over virtual machines, add your user to `libvirt` group:
-  `sudo usermod -aG libvirt $USER` and log out/log in.
-- virtui manages the VMs plain `virsh` sees: it passes no `-c`. Check with `virsh uri`, which
-  should print `qemu:///system`. If it prints `qemu:///session` instead, your system VMs are
-  invisible. Put `uri_default = "qemu:///system"` into `~/.config/libvirt/libvirt.conf`.
-  To manage another host, run virtui there, over ssh.
+- virtui shows the host's system-wide VMs (`qemu:///system`) as `system / <name>` and your own
+  (`qemu:///session`) as `session / <name>`, side by side.
+  - The system-wide ones need your user in the `libvirt` group: `sudo usermod -aG libvirt $USER`,
+    then log out and in. Without it virtui shows your own VMs only, and says so in its log pane.
+  - Your own appear once you have one: if you create your first while virtui runs, restart virtui.
+  - To see one connection only, name it: `LIBVIRT_DEFAULT_URI=qemu:///system bin/virtui`.
+  - To manage another host, run virtui there, over ssh.
 - Virt-Manager provides a nice UI which sets up VMs and provides a local fast VM viewer: install `sudo apt install virt-manager`
 
 ## Running
@@ -250,7 +251,8 @@ for reasons more memory cannot fix — a container or systemd slice with its own
 limit inside the VM — will be grown to its configured maximum and stay there. If that is
 your guest, turn ballooning off for that VM with `mb`.
 
-The two triggers and the floor are set in `~/.config/virtui/config.toml`. Every key is
+The two triggers, the floor and whether a connection's VMs are ballooned at all are set in
+`~/.config/virtui/config.toml`. Every key is
 optional, and these are the defaults:
 
 ```toml
@@ -259,7 +261,15 @@ raise_at_percent = 65   # grow a guest at or above this memory use, in percent
 shrink_at_percent = 55  # shrink it at or below this; must stay below raise_at_percent
 min_actual_gib = 8      # never shrink below this, in GiB; a VM with less than twice this
                         # floors at half its configured maximum instead
+
+[connections.system]    # the system-wide VMs
+ballooning = true       # false: they start with automatic ballooning off
+
+[connections.session]   # your own VMs
+ballooning = true
 ```
+
+`m` still turns ballooning on or off for one VM, until virtui exits.
 
 virtui reads the first of `$XDG_CONFIG_HOME/virtui/config.toml` (`~/.config` when unset) and
 `virtui/config.toml` under each `$XDG_CONFIG_DIRS` directory (`/etc/xdg` when unset); nothing

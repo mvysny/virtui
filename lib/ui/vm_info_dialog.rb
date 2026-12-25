@@ -47,8 +47,9 @@ module UI
     # @param guest [Virt::GuestStorage, String, nil] the guest's view of its disks; a `String`
     #   says why the guest could not tell, `nil` means it was not asked
     # @param autostart [Boolean] whether libvirt starts the VM with the host
-    def initialize(config, disk_stats = [], guest = nil, autostart: false)
-      super(config.name, declared_size: SIZE, footer_text: 'q/ESC to close')
+    # @param vm [String] the name virtui shows the VM under
+    def initialize(config, disk_stats = [], guest = nil, autostart: false, vm: config.name)
+      super(vm, declared_size: SIZE, footer_text: 'q/ESC to close')
       @config = config
       @autostart = autostart
       @disk_stats = disk_stats
@@ -84,7 +85,7 @@ module UI
         [config, guest, virt.autostart?(vm)]
       end
       task.run do |config, guest, autostart|
-        VMInfoDialog.new(config, virt_cache.data(vm)&.disk_stat || [], guest, autostart:).open
+        VMInfoDialog.new(config, virt_cache.data(vm)&.disk_stat || [], guest, autostart:, vm:).open
       end
     end
 

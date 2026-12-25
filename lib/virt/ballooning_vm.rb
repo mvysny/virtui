@@ -39,7 +39,8 @@ module Virt
     # @param virt_cache [Cache] the runtime cache to read VM data from and act through
     # @param vmid [String] the VM name
     # @param config [Config::Ballooning] the triggers and the floor
-    def initialize(virt_cache, vmid, config: Config::Ballooning.new)
+    # @param enabled [Boolean] whether it starts enabled
+    def initialize(virt_cache, vmid, config: Config::Ballooning.new, enabled: true)
       @virt_cache = virt_cache
       @vmid = vmid
       @min_actual = config.min_actual_gib.GiB
@@ -86,7 +87,7 @@ module Virt
       @last_update_at = nil
 
       # {Boolean} the user can manually disable ballooning for a VM.
-      @enabled = true
+      @enabled = enabled
 
       # {Status} this tick's; the latest one not `:no_new_data`; the latest raise or lower,
       # `nil` before the first; and how long {#standing} keeps that one up.
@@ -203,6 +204,15 @@ module Virt
       @acted = Cooldown.of(@acted_seconds)
     end
 
+    # Call instead of {#update} while the VM is not listed. It may come back freshly booted, so
+    # it is treated as stopped; only {#enabled?} survives.
+    #
+    # @return [void]
+    def gone
+      stopped 'vm gone, doing nothing'
+      @decided = @status
+    end
+
     private
 
     # {#update} short of the bookkeeping {#standing} reads.
@@ -219,9 +229,7 @@ module Virt
       mem_stat = @virt_cache.memstat(@vmid)
       if mem_stat.nil? || !@virt_cache.running?(@vmid)
         # VM is shut off. Don't fiddle with the memory. Back off until it boots up.
-        @status = Status.new(kind: :stopped, text: 'vm stopped, doing nothing')
-        reset
-        @back_off.arm @boot_back_off_seconds
+        stopped 'vm stopped, doing nothing'
         return
       end
 
@@ -323,6 +331,14 @@ module Virt
       )
       @last_update_at = mem_stat.last_updated
       @virt_cache.set_actual(@vmid, new_actual)
+    end
+
+    # @param text [String] see {Status#text}
+    # @return [void]
+    def stopped(text)
+      @status = Status.new(kind: :stopped, text: text)
+      reset
+      @back_off.arm @boot_back_off_seconds
     end
 
     # Forgets everything observed about a VM we are no longer steering — it is stopped, or

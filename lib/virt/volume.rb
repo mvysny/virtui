@@ -4,10 +4,10 @@ module Virt
   # A disk image libvirt manages as a storage-pool volume — which is what lets virtui resize
   # it: libvirtd runs `qemu-img` as root on an image the user cannot even read.
   #
-  #   vol = virsh.volume('/var/lib/libvirt/images/vt-ubuntu.qcow2')
+  #   vol = virsh.volume('vt-ubuntu', '/var/lib/libvirt/images/vt-ubuntu.qcow2')
   #   vol.pool             # => "default"
   #   vol.capacity         # => 15032385536, what the guest sees
-  #   virsh.resize_volume(vol.path, vol.capacity + 10.GiB)
+  #   virsh.resize_volume('vt-ubuntu', vol.path, vol.capacity + 10.GiB)
   #
   # @!attribute [r] path
   #   @return [String] the image file

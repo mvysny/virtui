@@ -17,6 +17,8 @@ describe Virt::DomainData do
 
   it 'balloon? delegates to the guest memory stats' do
     assert running.balloon?
+    refute running.with(mem_stat: mem.with(usable: nil)).balloon?
+    refute stopped.balloon?
   end
 
   context 'cpu_usage' do

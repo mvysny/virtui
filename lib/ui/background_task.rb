@@ -21,7 +21,7 @@ module UI
   # runs on — opts out; the progress dialog then ignores ESC and `q`, and the work's {Cancellation} is
   # never canceled:
   #
-  #   BackgroundTask.new('Resizing vda', cancelable: false) { virt.resize_volume(path, size) }
+  #   BackgroundTask.new('Resizing vda', cancelable: false) { virt.resize_volume(vm, path, size) }
   #
   # The work owns its own timeouts. Nothing here kills the thread: `Thread#kill` mid-`Open3`
   # orphans the child process.

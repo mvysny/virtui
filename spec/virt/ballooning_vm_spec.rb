@@ -242,6 +242,17 @@ describe Virt::BallooningVM do
       assert_equal [], cache.set_actuals
     end
 
+    it 'backs off anew after the VM was gone: it may have been rebooted meanwhile' do
+      cache, b = ballooner(mem_at(40))
+      Uptime.travel(21) do # past the first boot back-off
+        b.gone
+        assert_equal :stopped, b.standing.kind
+        b.update
+        assert_equal :backing_off, b.status.kind
+        assert_equal [], cache.set_actuals
+      end
+    end
+
     it 'enabled= clears back-off so a decrease acts immediately' do
       cache, b = ballooner(mem_at(40))
       b.update
