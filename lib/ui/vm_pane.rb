@@ -195,8 +195,9 @@ module UI
                           host_cpu_usage, 100, theme[:cpu])]
           end
 
-          guest_mem_usage = data.mem_stat.guest_mem
-          host_mem_usage = ResourceUsage.of(host_ram.total, data.mem_stat.host_mem.used)
+          # Either half is blank when nobody reports it: a VM with no balloon device has the host's only.
+          guest_mem_usage = data.mem_stat&.guest_mem
+          host_mem_usage = data.mem_stat && ResourceUsage.of(host_ram.total, data.mem_stat.rss)
           rows << split_row(domain_name, "    #{theme.ram('RAM')}") do |width|
             [usage_bar(width, guest_mem_usage, theme[:ram_vm]), usage_bar(width, host_mem_usage, theme[:ram])]
           end

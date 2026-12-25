@@ -476,11 +476,12 @@ module Virt
                                      values['balloon.maximum'].to_i.KiB)
         cpu_time = values['cpu.time'].to_i / 1_000_000
         mem_stat = nil
-        if values.include?('balloon.rss') && values.include?('balloon.last-update')
+        # A VM with no balloon device has `balloon.rss` alone: what it costs the host is still known.
+        if values.include?('balloon.rss')
           mem_unused = values['balloon.unused']&.to_i&.KiB
           mem_usable = values['balloon.usable']&.to_i&.KiB
           mem_available = values['balloon.available']&.to_i&.KiB
-          last_updated = values['balloon.last-update'].to_i
+          last_updated = values['balloon.last-update']&.to_i
 
           mem_stat = MemoryStat.new(mem_current, mem_unused, mem_available, mem_usable,
                                     values['balloon.disk_caches']&.to_i&.KiB,

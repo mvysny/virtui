@@ -39,8 +39,9 @@ module Virt
   #   @return [Integer] resident set size of the QEMU process on the host, in bytes — pages
   #     actually touched so far (QEMU allocates on demand, so this grows over the VM's life)
   # @!attribute [r] last_updated
-  #   @return [Integer] epoch seconds when these values were fetched from the VM; stops
-  #     advancing unless collection is armed (see {Virsh#set_mem_stats_period})
+  #   @return [Integer, nil] epoch seconds when these values were fetched from the VM; stops
+  #     advancing unless collection is armed (see {Virsh#set_mem_stats_period}). `nil` for a VM
+  #     with no balloon device, which has the host's figures only
   class MemoryStat < Data.define(:actual, :unused, :available, :usable, :disk_caches,
                                  :swap_in, :swap_out, :rss, :last_updated)
     # @return [ResourceUsage, nil] the guest memory stats or nil if unavailable.

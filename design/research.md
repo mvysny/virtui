@@ -158,6 +158,14 @@ later one trims to its length.
   domain is not running`, exit 1. `--source agent` on a domain with no agent channel is `error:
   argument unsupported: QEMU guest agent is not configured`, exit 1. **[verified 2026-10-24]**
 
+## R_virsh_domstats_balloon — which `balloon.*` figures a VM without a balloon has
+
+- A running VM with `<memballoon model='none'/>` reports `balloon.current`, `balloon.maximum` and
+  `balloon.rss`, and none of the rest: no `last-update`, no guest figure. `setmem` and `dommemstat
+  --period` fail on it. **[verified 2026-12-25, libvirt 12.6.0;
+  `spec/virt/domstats_vt-noballoon.txt`]**
+- libvirt's `test` driver reports only `state.*` for a running VM: no `balloon.*`, no `vcpu.*`. **[verified 2026-12-25]**
+
 ## R_virsh_domstats_block — `virsh domstats --block`: which disks, and their three sizes
 
 - Without `--backing`, one `block.N` per attached disk; a qcow2 overlay's backing image gets no

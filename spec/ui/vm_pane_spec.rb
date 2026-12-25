@@ -128,6 +128,46 @@ module Tuile
       assert_equal 38, StyledString.parse(list_rows(window.list)[base]).display_width
     end
 
+    # A VM with no balloon device, and one whose driver reports no memory at all; both used to
+    # crash the pane.
+    context('a running VM without guest memory data') do
+      # @param mem_stat [Virt::MemoryStat, nil]
+      # @return [Array<String>] its header and its RAM row, after a ballooning tick
+      def rows(mem_stat)
+        ubuntu = cache.data('Ubuntu').with(sampled_at: 0, disk_stat: [], mem_stat: mem_stat)
+        cache.virt.define_singleton_method(:domain_data) { { 'Ubuntu' => ubuntu.with(sampled_at: 1000) } }
+        cache.instance_variable_set(:@cache, Concurrent::Map.new)
+        cache.update
+        ballooning.update
+        pane = UI::VMPane.new(cache, ballooning)
+        mount_at(pane, Rect.new(0, 0, 80, 20))
+        list_rows(pane.list).values_at(0, 2)
+      end
+
+      it "shows what it costs the host, and nothing on the guest's side" do
+        header, ram = rows(Virt::MemoryStat.new(2.GiB, nil, nil, nil, nil, nil, nil, 1.GiB, nil))
+        assert_match(/\A ?▶ 🐧 Ubuntu─+/, header)
+        assert_match(/RAM: +│ +\d+% +1G /, ram)
+        assert_equal :unsupported, ballooning.standing('Ubuntu').kind
+        assert_equal 1.GiB, cache.total_vm_rss_usage
+      end
+
+      # All libvirt's test driver says of its VM.
+      it 'draws a VM that reports its state and nothing else' do
+        bare = Virt::Virsh.new.domain_data("Domain: 'test'\n  state.state=1\n  state.reason=0\n", 0)
+        cache.virt.define_singleton_method(:domain_data) { bare }
+        cache.update
+        pane = UI::VMPane.new(cache, ballooning)
+        mount_at(pane, Rect.new(0, 0, 80, 20))
+        assert_match(/CPU: +0%.* 0 t │/, list_rows(pane.list)[1])
+      end
+
+      it 'leaves both sides blank when the host does not know either' do
+        _header, ram = rows(nil)
+        assert_match(/RAM: +│ +\z/, ram)
+      end
+    end
+
     it "shows a VM's connection before its name" do
       e = Virt::Cache::VMCache.diff(nil, cache.data('BASE'))
       labelled = e.with(data: e.data.with(info: e.info.with(name: 'session / BASE')))

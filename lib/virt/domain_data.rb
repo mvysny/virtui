@@ -16,7 +16,8 @@ module Virt
   #   @return [Integer] cumulative used CPU time (user + system) in milliseconds; diffed
   #     between snapshots to compute usage
   # @!attribute [r] mem_stat
-  #   @return [MemoryStat, nil] memory stats; `nil` if the VM is not running
+  #   @return [MemoryStat, nil] memory stats; `nil` if the VM is not running, or its driver
+  #     reports none
   # @!attribute [r] disk_stat
   #   @return [Array<DiskStat>] disk stats, one per connected disk
   class DomainData < Data.define(:info, :state, :sampled_at, :cpu_time, :mem_stat, :disk_stat)
@@ -24,7 +25,7 @@ module Virt
     def running? = state == :running
 
     # @return [Boolean] true if VM has proper ballooning support.
-    def balloon? = mem_stat.guest_data_available?
+    def balloon? = mem_stat&.guest_data_available? || false
 
     # @return [Integer] now, represented as milliseconds since the epoch.
     def self.millis_now = DateTime.now.strftime('%Q').to_i

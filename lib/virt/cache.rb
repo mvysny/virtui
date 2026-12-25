@@ -193,7 +193,8 @@ module Virt
         prev_data = prev_cache&.data
         # Age is wall-clock (sampled_at minus last_updated), never the delta between two
         # polls' last_updated — see design/decisions.md D_wall_clock_mem_age.
-        age = next_data.mem_stat.nil? ? nil : ((next_data.sampled_at / 1000) - next_data.mem_stat.last_updated)
+        last_updated = next_data.mem_stat&.last_updated
+        age = last_updated && ((next_data.sampled_at / 1000) - last_updated)
         VMCache.new(next_data, next_data.cpu_usage(prev_data).clamp(0, nil), age,
                     swap_out_rate(prev_cache, next_data), guest_swap, guest_os, ip_address, guest_fs_usage,
                     sysrq_mask)
@@ -233,9 +234,9 @@ module Virt
       # CPU usage normalized to the guest's own core count, so 100% means every guest core
       # is fully utilized (unlike the per-core {#cpu_usage}).
       #
-      # @return [Float] guest CPU usage, `0..100%`
+      # @return [Float] guest CPU usage, `0..100%`; 0 for a VM whose driver reports no CPUs
       def guest_cpu_usage
-        cpu_usage / info.cpus
+        info.cpus.zero? ? 0.0 : cpu_usage / info.cpus
       end
 
       # Whether the guest memory data is too old to trust (≥ 12s).

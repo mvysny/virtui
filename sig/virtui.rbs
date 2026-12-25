@@ -1966,7 +1966,7 @@ module Virt
       # CPU usage normalized to the guest's own core count, so 100% means every guest core
       # is fully utilized (unlike the per-core {#cpu_usage}).
       # 
-      # _@return_ — guest CPU usage, `0..100%`
+      # _@return_ — guest CPU usage, `0..100%`; 0 for a VM whose driver reports no CPUs
       def guest_cpu_usage: () -> Float
 
       # Whether the guest memory data is too old to trust (≥ 12s).
@@ -3132,7 +3132,8 @@ module Virt
   #   @return [Integer] cumulative used CPU time (user + system) in milliseconds; diffed
   #     between snapshots to compute usage
   # @!attribute [r] mem_stat
-  #   @return [MemoryStat, nil] memory stats; `nil` if the VM is not running
+  #   @return [MemoryStat, nil] memory stats; `nil` if the VM is not running, or its driver
+  #     reports none
   # @!attribute [r] disk_stat
   #   @return [Array<DiskStat>] disk stats, one per connected disk
   class DomainData < Data
@@ -3172,7 +3173,8 @@ module Virt
     # between snapshots to compute usage
     attr_reader cpu_time: Integer
 
-    # _@return_ — memory stats; `nil` if the VM is not running
+    # _@return_ — memory stats; `nil` if the VM is not running, or its driver
+    # reports none
     attr_reader mem_stat: MemoryStat?
 
     # _@return_ — disk stats, one per connected disk
@@ -3410,8 +3412,9 @@ module Virt
   #   @return [Integer] resident set size of the QEMU process on the host, in bytes — pages
   #     actually touched so far (QEMU allocates on demand, so this grows over the VM's life)
   # @!attribute [r] last_updated
-  #   @return [Integer] epoch seconds when these values were fetched from the VM; stops
-  #     advancing unless collection is armed (see {Virsh#set_mem_stats_period})
+  #   @return [Integer, nil] epoch seconds when these values were fetched from the VM; stops
+  #     advancing unless collection is armed (see {Virsh#set_mem_stats_period}). `nil` for a VM
+  #     with no balloon device, which has the host's figures only
   class MemoryStat < Data
     # _@return_ — the guest memory stats or nil if unavailable.
     def guest_mem: () -> ResourceUsage?
@@ -3471,8 +3474,9 @@ module Virt
     attr_reader rss: Integer
 
     # _@return_ — epoch seconds when these values were fetched from the VM; stops
-    # advancing unless collection is armed (see {Virsh#set_mem_stats_period})
-    attr_reader last_updated: Integer
+    # advancing unless collection is armed (see {Virsh#set_mem_stats_period}). `nil` for a VM
+    # with no balloon device, which has the host's figures only
+    attr_reader last_updated: Integer?
   end
 
   # The plain `virsh` transport: one process per command. Every mutating command goes

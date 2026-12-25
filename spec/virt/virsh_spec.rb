@@ -390,6 +390,14 @@ describe Virt::Virsh do
     assert_equal 'x86_64: 1/8/2', info.to_s
   end
 
+  # Recorded from a VM with `<memballoon model='none'/>` (design/research.md R_virsh_domstats_balloon).
+  it 'keeps what the host knows of the memory of a VM with no balloon device' do
+    vm = Virt::Virsh.new.domain_data(File.read('spec/virt/domstats_vt-noballoon.txt'), 0)['vt-noballoon']
+    assert vm.running?
+    refute vm.balloon?
+    assert_equal([128.MiB, 42_468.KiB, nil, nil], vm.mem_stat.then { [_1.actual, _1.rss, _1.guest_mem, _1.last_updated] })
+  end
+
   it 'domain_data' do
     result = Virt::Virsh.new.domain_data(File.read('spec/virt/domstats0.txt'), 0)
     assert_equal 2, result.size
