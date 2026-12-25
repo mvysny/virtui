@@ -92,8 +92,7 @@ outsider's virtui never tries it: `virsh` would ask for a password on the termin
 screen, and no flag stops it (`R_libvirt_polkit_prompt`). The price is a user let in by a polkit
 rule of their own but not in the group, who has `LIBVIRT_DEFAULT_URI` for it. The session is opened
 only when it has a VM or runs, since connecting starts it. `LIBVIRT_DEFAULT_URI` means that one
-connection only; `uri_default` in `libvirt.conf` is ignored, because the README used to tell Fedora
-users to set it.
+connection only.
 
 A connection that fails loses its own VMs and is logged once per outage; the others go on. Failing
 the whole tick, as with one connection, would let a stopped session freeze the system-wide VMs'
